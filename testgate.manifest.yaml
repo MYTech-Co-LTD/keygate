@@ -12,7 +12,7 @@ layers:
     needsApp: false
   - name: offline
     runner: macos-15-intel
-    cmd: bash scripts/test-offline-macos.sh
+    cmd: bash scripts/test-offline-macos.sh && /usr/bin/python3 -I tests/macos/run.py --separate-users
     needsApp: false
 staticGate:
   - cmd: /usr/bin/python3 scripts/render_test_gate.py --check

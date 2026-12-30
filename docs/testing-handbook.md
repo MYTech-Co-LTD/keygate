@@ -59,13 +59,35 @@ This checks the **committed** version at `HEAD`. It exports the build inputs int
 
 The check establishes that the tested inputs work without network access. It cannot prove that code never attempted a connection. The sandbox profile only restricts networking. Run untrusted contributions on disposable runners, away from private files.
 
-## What this verifies
+## Scope of the preview and approval checks
 
-Tests establish the behavior of a simulator. They do not prove the identity of a caller, sandbox another process or test any live integration. Withhold changes that introduce a network dependency at runtime, expose input in process output or silently allow a broader destination.
+The simulator cannot establish caller identity, enforce an OS boundary or verify a live integration. Withhold changes that introduce a network dependency at runtime, expose input in process output or silently allow a broader destination.
+
+## macOS process isolation
+
+Run the [test driver](../tests/macos/run.py) on a trusted checkout as an ordinary macOS user. It requires `rustc`, `rustfmt`, Python 3 and the operating system's `sandbox-exec` tool. It compiles the fixtures directly and uses a new temporary directory. Neither fixture is included in the application.
+
+```sh
+/usr/bin/python3 -I tests/macos/run.py
+```
+
+The [agent](../tests/macos/agent.rs) and [executor](../tests/macos/executor.rs) share one inherited Unix socket pair. Each program gets a different sandbox profile and must observe a permission error when binding a loopback socket. The agent can read a public proposal. It must fail to read or write the private files. The executor must fail to change its inputs or read the public proposal file. The driver rejects output on either process's stdout or stderr.
+
+The driver independently checks the complete reply bytes and end of stream. Two executors receive the same proposal before the driver reads either reply. Exactly one must create the private result. The driver then exercises both test processes together.
+
+| Condition | Reply | Evidence |
+| --- | --- | --- |
+| Exact [staging fixture](../examples/environment.json) and independent approval | `simulated` | The private result equals the 32 synthetic bytes generated for the test |
+| Wrong or absent approval, different target, extra fields, oversized or repeated request | `blocked` | No new result or overwrite |
+| Source fails validation after exclusive creation | `unknown` | Fixing the source and resending cannot overwrite the reservation |
+
+The local run uses the same user for both roles. On a disposable [GitHub-hosted Mac](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges), the job also requests `--separate-users`. It verifies the agent's selected identity differs from the runner and root, then uses noninteractive `sudo` to run the agent as the existing unprivileged `nobody` user. The executor runs under the original non-root user. Do not run the CI mode on a developer workstation.
+
+The driver, fixture code and compiler are trusted in this experiment. The macOS manual marks `sandbox-exec` deprecated. The test cannot protect against a malicious supervisor or demonstrate secure storage, live authentication, cross-restart replay protection or isolation of an unrestricted agent. The [M3 design](superpowers/specs/2026-12-30-keygate-design.md#m3--macos-isolation-experiment) explains why it uses a single byte-exact request independently of the approval model.
 
 ## GitHub Actions
 
-[The test workflow](../.github/workflows/test-gate.yml) checks the proposed merge with `main`. It runs formatting, Clippy, workflow consistency, unit tests and CLI process tests on GitHub-hosted Ubuntu. The `test-offline` job repeats the tests in release mode on a GitHub-hosted macOS runner using the network restriction above. The manual trigger runs against the selected ref once the workflow is on the default branch.
+[The test workflow](../.github/workflows/test-gate.yml) checks the proposed merge with `main`. It runs formatting, Clippy, workflow consistency, unit tests and CLI process tests on GitHub-hosted Ubuntu. The `test-offline` job repeats the tests in release mode on a GitHub-hosted macOS runner using the network restriction above. It then runs both modes of the isolation experiment. The manual trigger runs against the selected ref once the workflow is on the default branch.
 
 Edit [the manifest](../testgate.manifest.yaml) to change the checks. Use Python 3 with PyYAML 6 to regenerate the workflow. The second command is read-only and fails when the committed file differs.
 

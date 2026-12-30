@@ -51,13 +51,23 @@ cargo test --locked --lib approval::
 
 One test races 16 threads for the same approval. Another simulates a lost response and blocks a retry until the original attempt is reconciled. These [tests](docs/testing-handbook.md#one-time-approval) model one session in memory. Restarting the process discards its state. The CLI has no approval command and cannot grant permission to execute.
 
+## Run the macOS isolation experiment
+
+On a trusted checkout, use an ordinary macOS account with Rust, rustfmt and Python 3 installed.
+
+```sh
+/usr/bin/python3 -I tests/macos/run.py
+```
+
+Two restricted test processes exchange a proposal and a single reply. Only the executor can copy a fresh synthetic marker to a fixed private file. The driver checks the bytes, tests rejection and removes the temporary directory. The [test handbook](docs/testing-handbook.md#macos-process-isolation) describes the separate-user check in CI and the limits of this experiment. No real credentials are needed.
+
 ## Roadmap
 
-1. **Current** — Offline policy preview for GitHub Actions repository and environment secrets, with one-time approval modeled in tests.
-2. **Next** — Isolate a local executor from agent-controlled code and establish device enrollment, recovery and approval boundaries.
+1. **Current** — Offline policy preview, a test-only approval model and a synthetic macOS isolation experiment.
+2. **Next** — Design a production boundary for a local executor, including device enrollment, recovery and trusted approval.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
-See the [preview milestone](https://github.com/MYTech-Co-LTD/keygate/milestone/1), [approval milestone](https://github.com/MYTech-Co-LTD/keygate/milestone/2) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
+See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
 
 [Contributions](CONTRIBUTING.md) are welcome. Please [report security concerns privately](https://github.com/MYTech-Co-LTD/keygate/security/advisories/new).
 

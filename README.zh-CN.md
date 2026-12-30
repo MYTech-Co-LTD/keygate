@@ -51,12 +51,22 @@ cargo test --locked --lib approval::
 
 其中一项测试让 16 个线程争用同一份审批，只有一个能开始模拟操作。另一项模拟回执丢失，核对原操作的结果前不能重试。这些[测试](docs/testing-handbook.md#one-time-approval)只在单个会话的内存中运行，重启后状态丢失。CLI 没有新增审批命令，也不能授予实际执行权限。
 
+## 运行 macOS 隔离实验
+
+在可信的代码副本中，使用已安装 Rust、rustfmt 和 Python 3 的普通 macOS 账号运行以下命令。
+
+```sh
+/usr/bin/python3 -I tests/macos/run.py
+```
+
+两个受限测试进程只交换一次请求和回执。只有执行器能把本次生成的合成数据复制到指定的私有文件。测试程序核对实际内容、验证异常请求会被拒绝，最后清理临时目录。无需管理员权限或任何真实凭证。[测试手册](docs/testing-handbook.md#macos-process-isolation)介绍了 CI 中的跨系统用户测试及实验局限。
+
 ## 路线图
 
-1. **当前** — 离线预览 GitHub Actions 仓库级与环境级 Secret 的投递规则，在测试中验证一次性审批。
-2. **下一步** — 隔离本地执行器与 Agent 可修改的代码，设计设备注册、恢复和审批流程。
+1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批和 macOS 进程隔离。
+2. **下一步** — 设计可用于真实场景的本地执行器隔离方案，明确设备注册、恢复和可信审批流程。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
-各阶段的验收条件见[离线预览](https://github.com/MYTech-Co-LTD/keygate/milestone/1)、[一次性审批](https://github.com/MYTech-Co-LTD/keygate/milestone/2)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。
+各阶段的验收条件见[项目里程碑](https://github.com/MYTech-Co-LTD/keygate/milestones)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。
 
 欢迎[参与贡献](CONTRIBUTING.md)。安全问题请通过[私密报告入口](https://github.com/MYTech-Co-LTD/keygate/security/advisories/new)提交。项目采用 [Apache-2.0](LICENSE) 协议。
