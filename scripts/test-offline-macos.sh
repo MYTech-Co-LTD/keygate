@@ -35,6 +35,19 @@ else:
     raise SystemExit("Network restriction missing. Refusing to run the offline check.")
 PY
 
-cargo build --release --frozen --bin keygate
-cargo test --release --frozen --lib --test preview
+# The clean environment invokes Cargo directly. Restore only the toolchain
+# library directory that rustup normally supplies to rust-objcopy.
+sysroot="$(rustc --print sysroot)"
+export DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib"
+
+# A failed strip step can leave Cargo's exit status at zero.
+checked_cargo() {
+    cargo "$@" 2>&1 | tee "$TMPDIR/cargo.log"
+    if grep -Fq 'warning: stripping debug info' "$TMPDIR/cargo.log"; then
+        echo 'The release build could not strip debug information.' >&2
+        exit 1
+    fi
+}
+checked_cargo build --release --frozen --bin keygate
+checked_cargo test --release --frozen --lib --test preview
 OFFLINE
