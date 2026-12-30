@@ -1,0 +1,49 @@
+# Bootstrap contract for the first offline milestone.
+# See .github/workflows for the GitHub-hosted checks and their permissions.
+project:
+  name: KeyGate
+  kind: new
+  type: cli
+  repo:
+    owner: MYTech-Co-LTD
+    repo: keygate
+  context:
+    description: Local-first, reference-only credential delivery for coding agents.
+    uiLibrary: No graphical interface in the preview.
+    authProvider: Simulated identity in operator-selected fixtures only.
+    database: No credential storage in the preview.
+    deployTarget: Local CLI only.
+    domainTerms: A preview decision carries no execution authority.
+    constraints: Synthetic input only. No vault access, network requests or external writes.
+decisions:
+  spec: docs/superpowers/specs/2026-12-30-keygate-design.md
+  stack: rust-cli
+  topology: single
+layers:
+  docs: done
+  discipline: done
+  ci:
+    done:
+      via: init-test-gate
+      deployStrategy: none
+      staticGate:
+        - cmd: /usr/bin/python3 scripts/render_test_gate.py --check
+        - cmd: cargo fmt --all -- --check
+        - cmd: cargo clippy --locked --all-targets -- -D warnings
+      layers:
+        - name: unit
+          cmd: cargo test --locked --lib
+          needsApp: false
+        - name: integration
+          cmd: cargo test --locked --test preview
+          needsApp: false
+        - name: offline
+          runner: macos-15-intel
+          cmd: bash scripts/test-offline-macos.sh
+          needsApp: false
+  auth:
+    skip: Offline policy fixtures provide no live authentication.
+  cd:
+    skip: No deployable service or release in this milestone.
+  monitoring:
+    skip: The offline CLI has no hosted endpoint or telemetry.
