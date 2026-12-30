@@ -11,7 +11,7 @@ layers:
     cmd: cargo test --locked --test preview
     needsApp: false
   - name: offline
-    runner: macos-15
+    runner: macos-15-intel
     cmd: bash scripts/test-offline-macos.sh
     needsApp: false
 staticGate:

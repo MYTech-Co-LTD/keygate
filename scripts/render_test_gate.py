@@ -13,7 +13,7 @@ CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"  # v7.0.1
 
 
 def job(runner, commands):
-    if runner not in ("ubuntu-24.04", "macos-15"):
+    if runner not in ("ubuntu-24.04", "macos-15", "macos-15-intel"):
         raise ValueError("Choose a supported GitHub-hosted runner.")
     if not commands or not all(isinstance(c, str) and c.strip() for c in commands):
         raise ValueError("Each job requires nonempty commands.")
