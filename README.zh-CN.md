@@ -46,10 +46,18 @@ cargo build --locked
 上面的环境示例返回 `review`。想了解后续审批如何生效，可以运行 Rust 测试中的模拟场景。
 
 ```sh
-cargo test --locked --lib approval::
+cargo test --locked --lib approval::tests::
 ```
 
 其中一项测试让 16 个线程争用同一份审批，只有一个能开始模拟操作。另一项模拟回执丢失，核对原操作的结果前不能重试。这些[测试](docs/testing-handbook.md#one-time-approval)只在单个会话的内存中运行，重启后状态丢失。CLI 没有新增审批命令，也不能授予实际执行权限。
+
+## 模拟投递中断
+
+```sh
+cargo test --locked --lib approval::recovery::
+```
+
+[首批七项测试](docs/testing-handbook.md#first-seven-m4-scenarios)包含一个容易误判的场景。接收方写入了一次，但回复丢失。模拟重启后，执行器看到的记录与发送前中断时相同，因此保留目标占用，拒绝重试。记录都在测试内存中，未验证磁盘持久性或真实重启。
 
 ## 运行 macOS 隔离实验
 
@@ -63,8 +71,8 @@ cargo test --locked --lib approval::
 
 ## 路线图
 
-1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批和 macOS 进程隔离。
-2. **下一步** — 按[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)，用合成数据验证正常投递、撤销竞争和五个中断点。[首批七项验收](docs/testing-handbook.md#first-seven-m4-scenarios)尚未实现，无需安装服务或使用真实凭证。
+1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批、中断恢复和 macOS 进程隔离。
+2. **下一步** — 逐项验证[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)剩余的 31 项条件，包括审批人身份、跨租户隔离和旧记录恢复。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
 各阶段的验收条件见[项目里程碑](https://github.com/MYTech-Co-LTD/keygate/milestones)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。

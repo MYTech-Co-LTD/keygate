@@ -46,10 +46,18 @@ A local file can simulate a principal. Anyone who can edit that file can change 
 The environment example above returns `review`. To explore what an independent approval would mean, run the synthetic scenarios in the Rust test harness.
 
 ```sh
-cargo test --locked --lib approval::
+cargo test --locked --lib approval::tests::
 ```
 
 One test races 16 threads for the same approval. Another simulates a lost response and blocks a retry until the original attempt is reconciled. These [tests](docs/testing-handbook.md#one-time-approval) model one session in memory. Restarting the process discards its state. The CLI has no approval command and cannot grant permission to execute.
+
+## Simulate an interrupted delivery
+
+```sh
+cargo test --locked --lib approval::recovery::
+```
+
+The [seven recovery scenarios](docs/testing-handbook.md#first-seven-m4-scenarios) include a receiver that writes once and loses its reply. After a simulated restart the writer sees the same record as if it had stopped before sending. It holds the destination and refuses to retry. All records live in test memory. This experiment does not exercise disk storage or an actual reboot.
 
 ## Run the macOS isolation experiment
 
@@ -63,8 +71,8 @@ Two restricted test processes exchange a proposal and a single reply. Only the e
 
 ## Roadmap
 
-1. **Current** — Offline policy preview, a test-only approval model and a synthetic macOS isolation experiment.
-2. **Next** — Model one proposed delivery on a [personal Mac](docs/superpowers/specs/2026-12-30-keygate-design.md#m4--personal-mac-executor-model). The [first seven planned scenarios](docs/testing-handbook.md#first-seven-m4-scenarios) cover normal completion, revocation and recovery after interruption. No installation or real credentials are involved.
+1. **Current** — Offline policy preview, test-only approval and recovery models, and a synthetic macOS isolation experiment.
+2. **Next** — Evaluate the remaining 31 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery from stale records.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
 See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.

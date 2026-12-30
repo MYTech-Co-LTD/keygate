@@ -13,16 +13,17 @@ cargo test --locked --test preview
 | --- | --- | --- |
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
-| One-time approval | `cargo test --locked --lib approval::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
+| One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | One confirmed consumption, revocation and five interruption points |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
 ## One-time approval
 
-The [test-only model](../src/approval/mod.rs) uses the [environment request](../examples/environment.json) and [policy](../examples/policy.json). Start with the [scenarios](../src/approval/tests.rs). The first command runs all approval cases. The second isolates the threaded cases in release mode.
+The [test-only model](../src/approval/mod.rs) uses the [environment request](../examples/environment.json) and [policy](../examples/policy.json). Start with the [scenarios](../src/approval/tests.rs). The first command runs the single-session cases. The second isolates the threaded cases in release mode.
 
 ```sh
-cargo test --locked --lib approval::
+cargo test --locked --lib approval::tests::
 cargo test --release --locked --lib approval::tests::concurrent_
 ```
 
@@ -90,9 +91,18 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-These are **planned acceptance cases** for the [personal Mac executor model](superpowers/specs/2026-12-30-keygate-design.md#m4--personal-mac-executor-model). They are not part of the current test suite. The [full specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md) defines the other conditions for proceeding.
+The [test driver](../src/approval/recovery/tests.rs) runs seven cases from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands work on Ubuntu and macOS. The regular library test jobs include these cases.
+
+```sh
+cargo test --locked --lib approval::recovery::
+cargo test --release --locked --lib approval::recovery::
+```
+
+The [writer](../src/approval/recovery.rs) models one destination per run. A simulated restart discards the approval session, any loaded sample and any unsaved reply. The driver retains a simulated committed record and a separate confirmation. It compares immutable records by value. The driver also keeps the receiver's stored packet and the event log out of the writer's view.
 
 Use the [staging request](../examples/environment.json) and [repository request](../examples/repository.json) as separate inputs. The [preview policy](../examples/policy.json) returns `match` for the repository request. Keep that behavior unchanged. In the model, give each positive case its own exact `review` rule and a fresh independent approval. Never convert a preview result into a grant.
+
+T08 takes a display snapshot from the trusted rule independently of the proposal. The driver checks the approval, confirmed record and received packet against that snapshot. A different scope or source revision must prevent approval. The snapshot models the displayed delivery fields only. There is no operator UI.
 
 For each run, start from a known state and fix the event order in advance. Count source reads, handoffs to the receiver and receiver writes separately. Keep these observations and the interruption point hidden from the service. After a simulated restart, let it consult only its own records and the independent confirmation of their freshness.
 
@@ -106,7 +116,9 @@ For each run, start from a known state and fix the event order in advance. Count
 | T25 | Receive a definitive reply, then stop before saving the result. | The reply is lost with process memory. The outcome stays unknown and the reservation remains. |
 | T26 | Save and independently confirm the outcome, then restart. Try both a write and a confirmed non-write. | Return the saved status in each run. The original approval cannot start another handoff. |
 
-No restart may trigger a resend. If the service cannot establish that its records are current, it must stop all writes. That failure is outside the trusted recovery preconditions in T22–T26. An incomplete independent confirmation is covered separately by T27 and T28.
+T23–T25 repeat the restart and check that no new approval, read or handoff occurs. The controls in T23 and T26 check that a pending confirmation or an outdated record stops the writer. They do not cover all the failure modes in T27 and T28.
+
+The tests assume a verified empty installation at the start of each run. They cannot detect a rollback of both copies together. They do not run an OS service, persist data, test a power loss or contact a provider. The other 31 criteria remain open.
 
 ## GitHub Actions
 

@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — The offline preview, test-only approval model and synthetic macOS isolation experiment are available in this tree. [M4](#m4--personal-mac-executor-model) is a design for a synthetic model. No live credential handling, installation or provider integration is approved.
+**Status** — This tree includes the offline preview, test-only approval model, synthetic macOS isolation experiment and the first seven [M4](#m4--personal-mac-executor-model) scenarios. No live credential handling, installation or provider integration is approved.
 
 ## What the operator wants
 
@@ -94,7 +94,7 @@ The macOS manual marks `sandbox-exec` deprecated. Use it only for this experimen
 
 ## M4 · Personal Mac executor model
 
-What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. After maintainer review of this design, the [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) cover normal delivery, revocation and five interruption points. All seven use synthetic fixtures. They have no implementation in this change.
+What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. The [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) exercise normal delivery, revocation and five interruption points in the Rust test harness. The tests model one destination and two in-memory copies of its record. The other 31 criteria remain open.
 
 ### Who can decide
 

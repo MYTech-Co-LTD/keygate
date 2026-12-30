@@ -185,4 +185,5 @@ impl<'a> Session<'a> {
     }
 }
 
+mod recovery;
 mod tests;
