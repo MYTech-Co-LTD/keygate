@@ -21,12 +21,15 @@ with patch.object(socket.socket, "makefile", side_effect=socket.timeout("synthet
 
 class DriverFailures(unittest.TestCase):
     def check_failure(self, args, message, env=None):
-        result = subprocess.run(
-            [sys.executable, "-I", *args], capture_output=True, env=env, timeout=60
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertFalse(result.stdout)
-        # Never include unexpected subprocess output in an assertion message.
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", *args], capture_output=True, env=env, timeout=60
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise self.failureException("driver failed to complete") from None
+        # Compare booleans so a failed assertion cannot reproduce captured bytes.
+        self.assertTrue(result.returncode == 1, "unexpected driver status")
+        self.assertTrue(not result.stdout, "unexpected driver output")
         self.assertTrue(result.stderr == message.encode() + b"\n", "unexpected diagnostic")
 
     def test_unknown_arguments_are_not_echoed(self):
