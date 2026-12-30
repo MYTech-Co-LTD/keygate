@@ -9,24 +9,30 @@ const REVIEWER: &str = "operator";
 const CALLER: &str = "build-helper";
 
 // Derive the grant from the trusted policy fixture, never from a proposal.
-fn review_policy(scope: &str) -> Vec<u8> {
+fn review_policy(scopes: &[&str]) -> Vec<u8> {
     let mut fixture: Value = serde_json::from_slice(POLICY).unwrap();
     let rules = fixture["rules"].as_array_mut().unwrap();
-    rules.retain(|r| r["delivery"]["target"]["scope"] == scope);
-    assert_eq!(rules.len(), 1);
-    rules[0]["decision"] = "review".into();
+    rules.retain(|r| {
+        scopes
+            .iter()
+            .any(|s| r["delivery"]["target"]["scope"] == *s)
+    });
+    assert_eq!(rules.len(), scopes.len());
+    for rule in rules {
+        rule["decision"] = "review".into();
+    }
     serde_json::to_vec(&fixture).unwrap()
 }
 
-// Each run has one trusted review rule. Its display is resolved without
-// consulting the proposal or the writer's copy of the operation.
-fn review_delivery(policy: &[u8]) -> Value {
+// The driver selects a trusted rule independently of the proposal and
+// the writer's copy of the operation.
+fn review_delivery(policy: &[u8], scope: &str) -> Value {
     let fixture: Value = serde_json::from_slice(policy).unwrap();
     let mut rules = fixture["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| r["decision"] == "review");
+        .filter(|r| r["decision"] == "review" && r["delivery"]["target"]["scope"] == scope);
     let rule = rules.next().unwrap();
     assert!(rules.next().is_none());
     rule["delivery"].clone()
@@ -48,6 +54,7 @@ use Event::*;
 struct Driver<'a> {
     policy: &'a [u8],
     request: &'a [u8],
+    scope: &'static str,
     writer: Writer<'a>,
     register: Register,
     events: Vec<Event>,
@@ -56,11 +63,12 @@ struct Driver<'a> {
 }
 
 impl<'a> Driver<'a> {
-    fn new(policy: &'a [u8], request: &'a [u8]) -> Self {
+    fn new(policy: &'a [u8], request: &'a [u8], scope: &'static str) -> Self {
         let register = Register::Confirmed(None);
         Self {
             policy,
             request,
+            scope,
             writer: Writer::restore(policy, REVIEWER, None, &register),
             register,
             events: Vec::new(),
@@ -70,7 +78,7 @@ impl<'a> Driver<'a> {
     }
 
     fn staging() -> Self {
-        Self::new(POLICY, ENVIRONMENT)
+        Self::new(POLICY, ENVIRONMENT, "environment")
     }
 
     fn restart(&mut self) {
@@ -79,7 +87,7 @@ impl<'a> Driver<'a> {
     }
 
     fn review(&mut self) -> Option<Arc<Approval>> {
-        self.review_displaying(review_delivery(self.policy))
+        self.review_displaying(review_delivery(self.policy, self.scope))
     }
 
     fn review_displaying(&mut self, delivery: Value) -> Option<Arc<Approval>> {
@@ -97,20 +105,40 @@ impl<'a> Driver<'a> {
         Some(grant)
     }
 
-    fn consume(&mut self, grant: &Arc<Approval>) -> bool {
-        if !self
-            .writer
-            .consume(&mut self.register, grant, CALLER, self.request)
-        {
+    fn begin_consumption(&mut self, grant: &Arc<Approval>) -> bool {
+        self.writer
+            .begin_consumption(&mut self.register, grant, CALLER, self.request)
+    }
+
+    fn commit_consumption(&mut self) -> bool {
+        if !self.writer.commit_consumption(&self.register) {
             return false;
         }
         self.events.push(Consumed);
         true
     }
 
-    fn confirm(&mut self) {
-        assert!(self.register.confirm(&self.writer.record));
+    fn consume(&mut self, grant: &Arc<Approval>) -> bool {
+        self.begin_consumption(grant) && self.register.mark() && self.commit_consumption()
+    }
+
+    fn acknowledge(&mut self, receipt: &Record) -> bool {
+        if !self.register.confirm(&self.writer.record, receipt) {
+            return false;
+        }
         self.events.push(Confirmed);
+        true
+    }
+
+    fn pending(&self) -> Record {
+        let Register::Pending(change) = &self.register else {
+            panic!("missing pending change")
+        };
+        change.clone()
+    }
+
+    fn confirm(&mut self) {
+        assert!(self.acknowledge(&self.pending()));
     }
 
     fn check_confirmation(&self, result: Option<Outcome>) {
@@ -119,6 +147,7 @@ impl<'a> Driver<'a> {
         };
         assert!(self.displayed.as_ref() == Some(record.delivery.as_ref()));
         assert_eq!(record.sequence, 1);
+        assert_eq!(record.commit_id, if result.is_some() { 2 } else { 1 });
         assert_eq!(record.result, result);
         assert!(self.writer.record.as_ref() == Some(record));
     }
@@ -126,7 +155,7 @@ impl<'a> Driver<'a> {
     fn read(&mut self) -> bool {
         self.writer.read(&self.register, |selected| {
             self.events.push(Read);
-            let delivery = review_delivery(self.policy);
+            let delivery = review_delivery(self.policy, self.scope);
             let source = serde_json::from_value(delivery["source"].clone()).unwrap();
             assert!(&source == selected);
             Sample { source, marker: 17 }
@@ -196,30 +225,54 @@ impl<'a> Driver<'a> {
             self.expect_blocked(old, Status::Unknown, before);
         }
     }
+
+    fn expect_stopped(&mut self, old: &Arc<Approval>, before: &[Event]) {
+        let saved = self.writer.record.clone();
+        let register = self.register.clone();
+        // Preview remains available. Both targets qualify for review in this
+        // fixture, so rejection of the other scope cannot be a policy denial.
+        for request in [ENVIRONMENT, REPOSITORY] {
+            assert_eq!(
+                crate::preview(self.policy, request),
+                crate::Decision::Review
+            );
+        }
+        let displayed = serde_json::from_value(review_delivery(self.policy, "repository")).unwrap();
+        assert!(!self.writer.available(&self.register));
+        assert!(
+            self.writer
+                .approve(&self.register, REVIEWER, REPOSITORY, &displayed)
+                .is_none()
+        );
+        self.expect_blocked(old, Status::Stopped, before);
+        assert!(self.writer.record == saved);
+        assert!(self.register == register);
+        assert_eq!(self.writer.status(&self.register), Status::Stopped);
+    }
 }
 
 #[test]
 fn t08_each_scope_requires_exact_review_and_one_confirmed_consumption() {
     // Even a matching display cannot turn a preview-only match into a grant.
-    let repository = review_delivery(&review_policy("repository"));
+    let repository = review_delivery(&review_policy(&["repository"]), "repository");
     assert!(
-        Driver::new(POLICY, REPOSITORY)
+        Driver::new(POLICY, REPOSITORY, "repository")
             .review_displaying(repository)
             .is_none()
     );
     for (scope, request) in [("repository", REPOSITORY), ("environment", ENVIRONMENT)] {
-        let policy = review_policy(scope);
-        let mut run = Driver::new(&policy, request);
+        let policy = review_policy(&[scope]);
+        let mut run = Driver::new(&policy, request, scope);
         let other = if scope == "repository" {
             "environment"
         } else {
             "repository"
         };
         assert!(
-            run.review_displaying(review_delivery(&review_policy(other)))
+            run.review_displaying(review_delivery(&review_policy(&[other]), other))
                 .is_none()
         );
-        let mut stale = review_delivery(&policy);
+        let mut stale = review_delivery(&policy, scope);
         stale["source"]["revision"] = 6.into();
         assert!(run.review_displaying(stale).is_none());
         assert!(run.displayed.is_none());
@@ -371,5 +424,110 @@ fn t26_only_confirmed_results_survive_and_neither_rearms_the_grant() {
         assert!(!run.consume(&old));
         assert!(run.consume(&fresh));
         assert_eq!(run.writer.record.as_ref().unwrap().sequence, 2);
+    }
+}
+
+#[test]
+fn t27_interruption_during_consumption_stops_all_writes() {
+    let policy = review_policy(&["environment", "repository"]);
+    assert!(
+        Driver::new(&policy, REPOSITORY, "repository")
+            .review()
+            .is_some()
+    );
+
+    // Registration started but the change was never marked in progress.
+    let mut unfinished = Driver::new(&policy, ENVIRONMENT, "environment");
+    let grant = unfinished.review().unwrap();
+    assert!(unfinished.begin_consumption(&grant));
+    let Register::Registering(intent) = unfinished.register.clone() else {
+        panic!("missing registration")
+    };
+    assert!(!unfinished.commit_consumption());
+    assert!(!unfinished.acknowledge(&intent));
+    assert!(unfinished.writer.record.is_none());
+    unfinished.expect_stopped(&grant, &[]);
+    unfinished.restart();
+    assert!(unfinished.register == Register::Registering(intent));
+    assert!(unfinished.writer.record.is_none());
+    unfinished.expect_stopped(&grant, &[]);
+
+    // A stop at the atomic replacement can leave either complete image.
+    // The new image also covers losing confirmation after local commit.
+    for landed in [false, true] {
+        let mut run = Driver::new(&policy, ENVIRONMENT, "environment");
+        let grant = run.review().unwrap();
+        assert!(run.begin_consumption(&grant));
+        assert!(run.register.mark());
+        assert!(!run.register.mark());
+        let pending = run.pending();
+        assert!(run.displayed.as_ref() == Some(pending.delivery.as_ref()));
+        assert_eq!(pending.result, None);
+        assert_eq!((pending.commit_id, pending.sequence), (1, 1));
+        assert!(!run.acknowledge(&pending));
+        let expected: &[Event] = if landed {
+            assert!(run.commit_consumption());
+            assert!(!run.commit_consumption());
+            &[Consumed]
+        } else {
+            &[]
+        };
+        run.expect_stopped(&grant, expected);
+        for _ in 0..2 {
+            run.restart();
+            assert!(run.pending() == pending);
+            assert!(run.writer.record.as_ref() == landed.then_some(&pending));
+            assert!(!run.commit_consumption());
+            run.expect_stopped(&grant, expected);
+        }
+    }
+}
+
+#[test]
+fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
+    let policy = review_policy(&["environment", "repository"]);
+    for outcome in [Outcome::Applied, Outcome::NotApplied] {
+        let mut run = Driver::new(&policy, ENVIRONMENT, "environment");
+        let old = run.start();
+        let Register::Confirmed(Some(consumption)) = run.register.clone() else {
+            panic!("missing consumption receipt")
+        };
+        let reply = run.send(outcome);
+        assert!(run.writer.accept(reply));
+        assert!(run.writer.save(&mut run.register));
+        let result = run.pending();
+        assert_eq!(result.result, Some(outcome));
+        assert_eq!(result.sequence, consumption.sequence);
+        assert_eq!(result.commit_id, consumption.commit_id + 1);
+        assert!(result.delivery == consumption.delivery);
+        assert!(run.writer.record.as_ref() == Some(&result));
+
+        let mut expected = vec![Consumed, Confirmed, Read, Handoff];
+        if outcome == Outcome::Applied {
+            expected.push(Write);
+        }
+        run.expect_stopped(&old, &expected);
+
+        // Test the real old receipt and vary each part independently. A
+        // stopped writer alone could mask a register that advanced in error.
+        let mut old_number = result.clone();
+        old_number.commit_id = consumption.commit_id;
+        let mut no_result = consumption.clone();
+        no_result.commit_id = result.commit_id;
+        let mut opposite = result.clone();
+        opposite.result = Some(match outcome {
+            Outcome::Applied => Outcome::NotApplied,
+            Outcome::NotApplied => Outcome::Applied,
+        });
+        for _ in 0..2 {
+            for stale in [&consumption, &old_number, &no_result, &opposite] {
+                assert!(!run.acknowledge(stale));
+                assert!(run.pending() == result);
+                assert!(run.writer.record.as_ref() == Some(&result));
+                run.expect_stopped(&old, &expected);
+            }
+            run.restart();
+            run.expect_stopped(&old, &expected);
+        }
     }
 }

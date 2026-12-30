@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — This tree includes the offline preview, test-only approval model, synthetic macOS isolation experiment and the first seven [M4](#m4--personal-mac-executor-model) scenarios. No live credential handling, installation or provider integration is approved.
+**Status** — This tree includes the offline preview, test-only approval model, synthetic macOS isolation experiment and nine [M4](#m4--personal-mac-executor-model) scenarios. No live credential handling, installation or provider integration is approved.
 
 ## What the operator wants
 
@@ -94,7 +94,7 @@ The macOS manual marks `sandbox-exec` deprecated. Use it only for this experimen
 
 ## M4 · Personal Mac executor model
 
-What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. The [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) exercise normal delivery, revocation and five interruption points in the Rust test harness. The tests model one destination and two in-memory copies of its record. The other 31 criteria remain open.
+What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. The [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) exercise normal delivery, revocation and five interruption points. Two [confirmation scenarios](../../testing-handbook.md#interrupted-confirmations) test whether the writer stops across destinations. The Rust test harness models one active destination, a local record and an independent register in memory. The other 29 criteria remain open.
 
 ### Who can decide
 
@@ -112,6 +112,8 @@ Disable local execution if the agent has administrator privileges, can control t
 4. With trustworthy state, keep a consumed attempt without a confirmed result **unknown**. Keep its destination reserved across changes of request ID, alias, revision or tenant. Accept only a verified outcome for that exact attempt after outstanding writes have ended. A different tenant must learn nothing about the prior request.
 
 The model keeps the receiver's observations outside the service. The test driver can distinguish a stop before dispatch from a lost reply after a write. The recovering service may see exactly the same record in both cases. Neither case permits an automatic retry.
+
+T27 and T28 distinguish the destination sequence from the commit number in the independent register. Consumption advances both. Saving a result advances only the commit number. Mark a change in progress before replacing the local record. The register must match the confirmation to the pending commit and the exact local contents. An unfinished change blocks new proposals, reads, handoffs and result publication. Across an interrupted atomic replacement the driver checks both the old and the new local image. Neither image can resolve an incomplete registration on its own.
 
 The operator application, dedicated OS account, durable store and independent recovery evidence remain proposals. This stage leaves the preview contract and M2 and M3 experiments unchanged. It grants no permission to install software, access a keychain, call a provider or control a browser.
 
@@ -136,7 +138,7 @@ Use a reviewed, site-specific adapter in an isolated browser before opening any 
 | Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
 | Offline approval model | Independent review of synthetic approval, exact binding, expiry, revocation, concurrent consumption and reconciliation tests. The CLI remains unchanged. |
 | macOS isolation experiment | Controlled access and denial checks in both processes, exact responses, private result verification, separate user on a hosted Mac and independent review |
-| Personal Mac executor model | [T08, T14 and T22–T26](../../testing-handbook.md#first-seven-m4-scenarios) with separate observations of reads, handoffs and receiver writes. Passing these cases cannot establish OS isolation, crash durability or readiness for live use. |
+| Personal Mac executor model | [T08, T14 and T22–T26](../../testing-handbook.md#first-seven-m4-scenarios) with separate observations of reads, handoffs and receiver writes. [T27 and T28](../../testing-handbook.md#interrupted-confirmations) with incomplete confirmations. Passing these cases cannot establish OS isolation, crash durability or readiness for live use. |
 | Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
 | GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
 | Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |

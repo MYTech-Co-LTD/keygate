@@ -6,19 +6,27 @@ use crate::model::{Delivery, Object, Source};
 use std::sync::Arc;
 
 // One atomic replacement spends the approval, advances the destination
-// sequence and reserves it for this attempt. Only a saved result releases it.
+// sequence and reserves it for this attempt. Saving the result advances the
+// commit number again, without changing the destination sequence.
 #[derive(Clone, Eq, PartialEq)]
 struct Record {
+    commit_id: u64,
     sequence: u64,
     delivery: Arc<Object<Delivery>>,
     result: Option<Outcome>,
 }
 
+fn next_commit(saved: &Option<Record>) -> Option<u64> {
+    saved.as_ref().map_or(0, |r| r.commit_id).checked_add(1)
+}
+
 // The driver keeps this separately from the writer's simulated storage.
 // Compare immutable records by value. Confirmed(None) means a verified
 // empty installation. Missing evidence must never create that state.
+#[derive(Clone, Eq, PartialEq)]
 enum Register {
     Confirmed(Option<Record>),
+    Registering(Record),
     Pending(Record),
 }
 
@@ -27,18 +35,40 @@ impl Register {
         matches!(self, Self::Confirmed(previous) if previous == saved)
     }
 
-    fn commit(&mut self, saved: &mut Option<Record>, next: Record) {
+    fn begin(&mut self, saved: &Option<Record>, next: &Record) {
         assert!(self.current(saved));
-        *self = Self::Pending(next.clone());
-        *saved = Some(next);
+        assert_eq!(next_commit(saved), Some(next.commit_id));
+        *self = Self::Registering(next.clone());
+    }
+
+    // The register must finish marking the change in progress before the
+    // writer may replace its local record. Neither state permits delivery.
+    fn mark(&mut self) -> bool {
+        let Self::Registering(change) = self else {
+            return false;
+        };
+        *self = Self::Pending(change.clone());
+        true
+    }
+
+    fn commit(&self, saved: &mut Option<Record>, next: &Record) -> bool {
+        if !matches!(self, Self::Pending(change) if change == next)
+            || next_commit(saved) != Some(next.commit_id)
+        {
+            return false;
+        }
+        *saved = Some(next.clone());
+        true
     }
 
     // Only the driver can produce the independent confirmation event.
-    fn confirm(&mut self, saved: &Option<Record>) -> bool {
-        if !matches!(self, Self::Pending(next) if Some(&*next) == saved.as_ref()) {
+    fn confirm(&mut self, saved: &Option<Record>, receipt: &Record) -> bool {
+        if !matches!(self, Self::Pending(change) if change == receipt)
+            || saved.as_ref() != Some(receipt)
+        {
             return false;
         }
-        *self = Self::Confirmed(saved.clone());
+        *self = Self::Confirmed(Some(receipt.clone()));
         true
     }
 }
@@ -76,6 +106,7 @@ struct Live {
 }
 
 enum Step {
+    Preparing(Record),
     Consumed,
     Loaded(Sample),
     Sent,
@@ -141,7 +172,7 @@ impl<'a> Writer<'a> {
         self.session.approve(reviewer, request)
     }
 
-    fn consume(
+    fn begin_consumption(
         &mut self,
         register: &mut Register,
         grant: &Arc<Approval>,
@@ -155,6 +186,9 @@ impl<'a> Writer<'a> {
         let Some(sequence) = previous.checked_add(1) else {
             return false;
         };
+        let Some(commit_id) = next_commit(&self.record) else {
+            return false;
+        };
         // Reuse M2's check of the exact approved caller and bounded input.
         let Some(attempt) = self.session.begin(grant, caller, request) else {
             return false;
@@ -162,19 +196,32 @@ impl<'a> Writer<'a> {
         let Ok(delivery) = serde_json::from_slice(request) else {
             return false;
         };
-        register.commit(
-            &mut self.record,
-            Record {
-                sequence,
-                delivery: Arc::new(delivery),
-                result: None,
-            },
-        );
+        let next = Record {
+            commit_id,
+            sequence,
+            delivery: Arc::new(delivery),
+            result: None,
+        };
+        register.begin(&self.record, &next);
         self.live = Some(Live {
             grant: Arc::clone(grant),
             attempt,
-            step: Step::Consumed,
+            step: Step::Preparing(next),
         });
+        true
+    }
+
+    fn commit_consumption(&mut self, register: &Register) -> bool {
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let Step::Preparing(next) = &live.step else {
+            return false;
+        };
+        if !register.commit(&mut self.record, next) {
+            return false;
+        }
+        live.step = Step::Consumed;
         true
     }
 
@@ -184,7 +231,10 @@ impl<'a> Writer<'a> {
         };
         if reviewer != self.session.reviewer
             || !Arc::ptr_eq(grant, &live.grant)
-            || !matches!(live.step, Step::Consumed | Step::Loaded(_))
+            || !matches!(
+                live.step,
+                Step::Preparing(_) | Step::Consumed | Step::Loaded(_)
+            )
         {
             return false;
         }
@@ -260,11 +310,18 @@ impl<'a> Writer<'a> {
         let Some(mut resolved) = self.record.clone() else {
             return false;
         };
+        let Some(commit_id) = next_commit(&self.record) else {
+            return false;
+        };
         if !self.session.report(attempt, Some(*result)) {
             return false;
         }
+        resolved.commit_id = commit_id;
         resolved.result = Some(*result);
-        register.commit(&mut self.record, resolved);
+        register.begin(&self.record, &resolved);
+        if !register.mark() || !register.commit(&mut self.record, &resolved) {
+            return false;
+        }
         self.live = None;
         true
     }
