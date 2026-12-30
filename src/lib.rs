@@ -68,4 +68,6 @@ pub fn preview(policy: &[u8], request: &[u8]) -> Decision {
 }
 
 #[cfg(test)]
+mod approval;
+#[cfg(test)]
 mod tests;
