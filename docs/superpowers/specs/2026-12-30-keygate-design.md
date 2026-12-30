@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — The offline preview and a test-only model of one-time approval are approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
+**Status** — The offline preview, test-only approval model and synthetic macOS isolation experiment are approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
 
 ## What the operator wants
 
@@ -67,6 +67,31 @@ No response leaves the attempt in flight. Neither an in-flight nor an unknown at
 
 This experiment covers a single session in a single process. Handles exist only as distinct allocations inside the test. Starting another session or restarting the process discards any coordination between them. The model cannot authenticate a reviewer, protect its own memory from the agent, establish an actual provider result or survive a crash. A live executor will need independent identity, isolation, durable coordination and trusted reconciliation before any real delivery.
 
+## M3 · macOS isolation experiment
+
+Test one question independently of the approval model. Can a restricted process propose one fixed delivery and receive a bounded response while the OS denies it access to the bytes being moved? This is a disposable test. It adds no command, runtime dependency, daemon, account or credential store to KeyGate.
+
+The trusted test driver compiles two Rust fixtures, creates a private temporary directory and prepares a fresh synthetic marker. It supplies a public request and an independent operator fixture. It starts the two programs with clean environments, different OS file permissions and one inherited local channel. There is no listening socket or shared credential. Both roles must observe an OS permission error on a loopback bind. The driver checks the private result and the complete response, then removes the directory.
+
+| Role | Allowed for this test | Required denials |
+| --- | --- | --- |
+| Agent fixture | Read the public request, send one proposal, receive one fixed reply | Read or modify the private source, approval or result. Modify the public input. Open a network listener. |
+| Executor fixture | Read the private approval and source. Create one fixed result with exclusive creation. Reply over the inherited channel. | Modify the approval or source, read the agent input file, accept caller-supplied paths or start a network listener. |
+
+The only permitted operation is the **exact bytes** of the checked-in [staging request](../../../examples/environment.json). The independent approval must equal the same fixture. This intentionally narrow test rejects even reformatting. The [preview contract](../../preview.md) still compares parsed values. The executor never treats a preview decision as approval. Neither the agent nor its message selects a path, executable, website or provider.
+
+| Condition | Reply | Effect |
+| --- | --- | --- |
+| Missing or different approval, changed request, more than 4,096 bytes or occupied destination | `blocked` | No new copy and no overwrite |
+| Exact proposal and approval, exclusive creation and complete local copy | `simulated` | One private result with the synthetic marker |
+| Failure after reserving the destination | `unknown` | Keep the reservation. No automatic retry. |
+
+Each reply is one ASCII word followed by a newline. Dropped or malformed replies give no evidence of success. The driver must fail the test on unexpected process output, missing restrictions or timeouts. No marker, raw error or file content belongs in diagnostics.
+
+Local tests use different sandbox profiles under one ordinary user. A separate check on an ephemeral GitHub-hosted Mac also starts the agent under a different unprivileged user. Only that test switches identity. The executor stays unprivileged. No application code runs as root. Use the same GitHub Actions job as the offline release test.
+
+The macOS manual marks `sandbox-exec` deprecated. Use it only for this experiment. A controlled fixture cannot establish isolation for an unrestricted coding agent, a compromised driver or an untrusted build. Neither a single temporary directory nor a single test user demonstrates tenant separation or crash recovery. The [Apple sandbox documentation](https://developer.apple.com/documentation/security/app-sandbox) and [guidance on privileges](https://developer.apple.com/library/archive/documentation/Security/Conceptual/SecureCodingGuide/Articles/AccessControl.html) inform later design work. A production boundary requires separate approval and verification.
+
 ## Live delivery after offline modeling
 
 1. Authenticate the caller outside the agent workspace. Resolve the tenant and project from the authenticated session. Resolve the recipient using the executor's own trusted provider configuration.
@@ -87,6 +112,7 @@ Use a reviewed, site-specific adapter in an isolated browser before opening any 
 | --- | --- |
 | Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
 | Offline approval model | Independent review of synthetic approval, exact binding, expiry, revocation, concurrent consumption and reconciliation tests. The CLI remains unchanged. |
+| macOS isolation experiment | Controlled access and denial checks in both processes, exact responses, private result verification, separate user on a hosted Mac and independent review |
 | Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
 | GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
 | Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |
