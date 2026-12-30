@@ -64,7 +64,7 @@ Two restricted test processes exchange a proposal and a single reply. Only the e
 ## Roadmap
 
 1. **Current** — Offline policy preview, a test-only approval model and a synthetic macOS isolation experiment.
-2. **Next** — Design a production boundary for a local executor, including device enrollment, recovery and trusted approval.
+2. **Next** — Model one proposed delivery on a [personal Mac](docs/superpowers/specs/2026-12-30-keygate-design.md#m4--personal-mac-executor-model). The [first seven planned scenarios](docs/testing-handbook.md#first-seven-m4-scenarios) cover normal completion, revocation and recovery after interruption. No installation or real credentials are involved.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
 See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.

@@ -64,7 +64,7 @@ cargo test --locked --lib approval::
 ## 路线图
 
 1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批和 macOS 进程隔离。
-2. **下一步** — 设计可用于真实场景的本地执行器隔离方案，明确设备注册、恢复和可信审批流程。
+2. **下一步** — 按[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)，用合成数据验证正常投递、撤销竞争和五个中断点。[首批七项验收](docs/testing-handbook.md#first-seven-m4-scenarios)尚未实现，无需安装服务或使用真实凭证。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
 各阶段的验收条件见[项目里程碑](https://github.com/MYTech-Co-LTD/keygate/milestones)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。

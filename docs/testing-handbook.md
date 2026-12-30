@@ -88,6 +88,26 @@ The local run uses the same user for both roles. On a disposable [GitHub-hosted 
 
 The driver, fixture code and compiler are trusted in this experiment. The macOS manual marks `sandbox-exec` deprecated. The test cannot protect against a malicious supervisor or demonstrate secure storage, live authentication, cross-restart replay protection or isolation of an unrestricted agent. The [M3 design](superpowers/specs/2026-12-30-keygate-design.md#m3--macos-isolation-experiment) explains why it uses a single byte-exact request independently of the approval model.
 
+## First seven M4 scenarios
+
+These are **planned acceptance cases** for the [personal Mac executor model](superpowers/specs/2026-12-30-keygate-design.md#m4--personal-mac-executor-model). They are not part of the current test suite. The [full specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md) defines the other conditions for proceeding.
+
+Use the [staging request](../examples/environment.json) and [repository request](../examples/repository.json) as separate inputs. The [preview policy](../examples/policy.json) returns `match` for the repository request. Keep that behavior unchanged. In the model, give each positive case its own exact `review` rule and a fresh independent approval. Never convert a preview result into a grant.
+
+For each run, start from a known state and fix the event order in advance. Count source reads, handoffs to the receiver and receiver writes separately. Keep these observations and the interruption point hidden from the service. After a simulated restart, let it consult only its own records and the independent confirmation of their freshness.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T08 | Approve each scope in a separate run. | Consumption commits, independent confirmation completes, then one read, one handoff and one write occur in order. The revision and destination match the display. |
+| T14 | Revoke before consumption. Repeat with revocation after consumption while confirmation is pending. | In the first run the approval is revoked before use. In the second it remains spent. Both runs produce zero reads and zero handoffs. |
+| T22 | Stop before consumption commits. On restart, trustworthy state confirms no commit. | No read or handoff occurred. Discard the prior approval and require a new review. |
+| T23 | Stop after confirmed consumption but before handoff. | The driver observes zero handoffs. The service sees an unknown outcome and keeps the reservation. |
+| T24 | Stop after the receiver writes but before its reply arrives. | The driver observes one write. The service sees the same unknown outcome as T23 and keeps the reservation. |
+| T25 | Receive a definitive reply, then stop before saving the result. | The reply is lost with process memory. The outcome stays unknown and the reservation remains. |
+| T26 | Save and independently confirm the outcome, then restart. Try both a write and a confirmed non-write. | Return the saved status in each run. The original approval cannot start another handoff. |
+
+No restart may trigger a resend. If the service cannot establish that its records are current, it must stop all writes. That failure is outside the trusted recovery preconditions in T22–T26. An incomplete independent confirmation is covered separately by T27 and T28.
+
 ## GitHub Actions
 
 [The test workflow](../.github/workflows/test-gate.yml) checks the proposed merge with `main`. It runs formatting, Clippy, workflow consistency, unit tests and CLI process tests on GitHub-hosted Ubuntu. The `test-offline` job repeats the tests in release mode on a GitHub-hosted macOS runner using the network restriction above. It then runs both modes of the isolation experiment. The manual trigger runs against the selected ref once the workflow is on the default branch.

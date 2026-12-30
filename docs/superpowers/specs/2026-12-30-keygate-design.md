@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — The offline preview, test-only approval model and synthetic macOS isolation experiment are approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
+**Status** — The offline preview, test-only approval model and synthetic macOS isolation experiment are available in this tree. [M4](#m4--personal-mac-executor-model) is a design for a synthetic model. No live credential handling, installation or provider integration is approved.
 
 ## What the operator wants
 
@@ -92,6 +92,29 @@ Local tests use different sandbox profiles under one ordinary user. A separate c
 
 The macOS manual marks `sandbox-exec` deprecated. Use it only for this experiment. A controlled fixture cannot establish isolation for an unrestricted coding agent, a compromised driver or an untrusted build. Neither a single temporary directory nor a single test user demonstrates tenant separation or crash recovery. The [Apple sandbox documentation](https://developer.apple.com/documentation/security/app-sandbox) and [guidance on privileges](https://developer.apple.com/library/archive/documentation/Security/Conceptual/SecureCodingGuide/Articles/AccessControl.html) inform later design work. A production boundary requires separate approval and verification.
 
+## M4 · Personal Mac executor model
+
+What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. After maintainer review of this design, the [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) cover normal delivery, revocation and five interruption points. All seven use synthetic fixtures. They have no implementation in this change.
+
+### Who can decide
+
+Model one low-privilege service that owns policy and attempt records, handles one proposal at a time and rejects new work while busy. A single writer simplifies recovery. The tradeoff is that the process handling incoming proposals can also access synthetic material. An agent can propose a destination but cannot approve, supply a credential, choose an endpoint or clear a reservation.
+
+A separate operator application would display the independently resolved caller, reviewer, tenant, project, operation, exact source revision, provider account, destination, policy generation, expiry and single-use limit. An agent can start a signed program. Require independent evidence of an active, unlocked session, the reviewer's authority and explicit consent to the displayed operation.
+
+Disable local execution if the agent has administrator privileges, can control the approval session or can modify protected state. Refuse a destination if the agent can alter any workflow, script, approval rule or runner that can use the delivered credential.
+
+### What survives a restart
+
+1. Recheck current authority and the exact operation. In one simulated transaction, consume the approval, record the attempt, reserve the destination and advance its sequence. A separate simulated record outside the restored copy must confirm the change before any material is read.
+2. Recheck the operation before reading and before handing off to the simulated receiver. Revocation stops any remaining step. A consumed approval stays spent.
+3. On restart, first establish that the records are complete and current and that no previous writer can still send. If that evidence is missing, stop all writes. A local copy restored alongside its confirmation can look consistent while both are stale.
+4. With trustworthy state, keep a consumed attempt without a confirmed result **unknown**. Keep its destination reserved across changes of request ID, alias, revision or tenant. Accept only a verified outcome for that exact attempt after outstanding writes have ended. A different tenant must learn nothing about the prior request.
+
+The model keeps the receiver's observations outside the service. The test driver can distinguish a stop before dispatch from a lost reply after a write. The recovering service may see exactly the same record in both cases. Neither case permits an automatic retry.
+
+The operator application, dedicated OS account, durable store and independent recovery evidence remain proposals. This stage leaves the preview contract and M2 and M3 experiments unchanged. It grants no permission to install software, access a keychain, call a provider or control a browser.
+
 ## Live delivery after offline modeling
 
 1. Authenticate the caller outside the agent workspace. Resolve the tenant and project from the authenticated session. Resolve the recipient using the executor's own trusted provider configuration.
@@ -113,6 +136,7 @@ Use a reviewed, site-specific adapter in an isolated browser before opening any 
 | Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
 | Offline approval model | Independent review of synthetic approval, exact binding, expiry, revocation, concurrent consumption and reconciliation tests. The CLI remains unchanged. |
 | macOS isolation experiment | Controlled access and denial checks in both processes, exact responses, private result verification, separate user on a hosted Mac and independent review |
+| Personal Mac executor model | [T08, T14 and T22–T26](../../testing-handbook.md#first-seven-m4-scenarios) with separate observations of reads, handoffs and receiver writes. Passing these cases cannot establish OS isolation, crash durability or readiness for live use. |
 | Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
 | GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
 | Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |
