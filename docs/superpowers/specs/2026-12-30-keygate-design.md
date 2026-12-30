@@ -1,0 +1,79 @@
+# KeyGate design
+
+**Status** — Design for review. The first milestone is an offline simulation. None of the controls described for live credentials has been verified in a released product.
+
+## What the operator wants
+
+A developer asks a coding agent to configure a deployment credential for one GitHub repository. The developer wants to check the destination and keep the credential out of the conversation, project files, shell, diagnostics and agent-controlled browser. The team wants a record of the action without a copy of the value.
+
+Start by answering one question without handling any secret. Would this reference, at this revision, match the operator's policy for this exact destination?
+
+## Trust boundaries
+
+| Component | May handle | Must never receive or decide |
+| --- | --- | --- |
+| Agent, its code and its browser | Public tool descriptions, opaque references and bounded results | Credential values, vault keys, operator sessions or authority to approve |
+| Operator application | Trusted identity, local policy, destination review and device enrollment | Approval claims from a workspace file or an agent |
+| Customer-controlled executor | Verified operations and the minimum credential material needed to perform them | Arbitrary scripts, URLs or browser selectors supplied by an agent |
+| Personal or organization vault | Separately protected values, versions and recovery material | Instructions from a model |
+| Optional coordination service | Ciphertext, routing and limited audit metadata | Independent decryption rights or authority to expand a local grant |
+| Approved receiving service | Exactly the credential intentionally delivered to it | The source vault or unrelated credentials |
+
+The executor and its policy must be protected from the agent by the operating system or separate compute. A second process under unrestricted control of the same user does not provide this property. A compromised executor, device administrator, software update or receiving service is outside this guarantee. Treat the source and receiver as separate security boundaries.
+
+### Personal and team storage
+
+A personal vault starts on a trusted device. Use platform-protected key storage and established, reviewed encryption libraries. Make encrypted synchronization optional. Enrolling another device requires an existing trusted device or a user-held recovery mechanism. An account reset alone cannot unlock the vault. Losing every recovery path can mean losing access.
+
+An organization can keep its current secret store. Members with permission to use a credential submit operations to an independently managed executor. They never receive a decryptable copy. Separate personal vaults from organization administration and recovery. A user who can decrypt a value must be treated as a reader.
+
+Every executor binds a task to a verified tenant, principal and project. Keep execution identities, encryption context, jobs, caches and audit access tenant-scoped. Reject requests without a verified context. Recheck membership at execution time. A disconnected node cannot accept a new job on the strength of stale permissions.
+
+## M1 · Offline GitHub delivery preview
+
+The Rust CLI reads a strict, bounded JSON request from standard input. The human selects a separate local policy fixture. Both use synthetic data. The fixture supplies a simulated identity. Anyone who controls it controls the simulation. A preview is never proof of identity, an approval or a bearer capability.
+
+The only operation is a proposed GitHub Actions secret write. The source identifies one tenant, project, credential alias and immutable revision. The destination pins the GitHub repository ID and expected owner/name, the secret scope, an environment when applicable, and an uppercase secret name. A repository secret and an environment secret with the same name are different destinations.
+
+The policy names the current tenant, project and principal. Each rule binds one principal, exact source and exact destination to a match or required review. Reject ambiguous or duplicate rules. There are no implicit wildcards. Reject client-supplied approvals, identity overrides, raw value fields, endpoints, duplicate or unknown fields, malformed identifiers and oversized input. Deny by default. Do not disclose which part of a denied request differed.
+
+| CLI result | Exit | Meaning |
+| --- | --- | --- |
+| `match` | 0 | A simulated rule matches. Nothing was sent. |
+| `review` | 2 | A matching rule would require an independent decision. |
+| `deny` | 3 | No applicable grant exists in this context. |
+| `invalid` | 4 | The input, invocation or policy could not be validated. |
+
+Return a fixed decision envelope with a preview marker. Do not print the input, paths, parse errors or credentials. The tool does not read a vault, inherit authority from the GitHub CLI, open a browser, write an audit file or contact a service. Test real process exit codes and both output streams using synthetic fixtures.
+
+## Live delivery after M1
+
+1. Authenticate the caller outside the agent workspace. Resolve the tenant and project from the authenticated session. Resolve the recipient using the executor's own trusted provider configuration.
+2. Enforce the exact source, revision, operation and recipient. The operator can approve a single action on a trusted display. Bind approval to all of these fields, the principal, a short lifetime and one use. Reject changed requests. Recheck policy and atomically consume the approval before accessing a credential.
+3. Resolve the source inside the trusted executor. Use a narrowly scoped GitHub App identity and the public key fetched from the verified destination. Use GitHub's supported encryption process. Never accept a key or endpoint from the agent.
+4. Send the encrypted value directly to GitHub. Return a typed acknowledgement. A successful write confirms the write only. A separate trusted integration check is needed to establish that the credential works.
+5. Record a tenant-scoped event with opaque identifiers, policy version, decision and result. Exclude request bodies, values, headers, cookies, screenshots and raw provider errors. If the response is lost after sending, report an unknown outcome and require reconciliation before another write.
+
+A delivered credential is now under the recipient's control. GitHub Actions jobs able to use it can expose it. Protect privileged workflows, the scripts they execute, reviewers and runners. Prefer short-lived workload identity where the receiver supports it. Revoking future deliveries cannot retract an existing copy. Rotate or revoke it at the issuer.
+
+## Browser-only services
+
+Use a reviewed, site-specific adapter in an isolated browser before opening any page that may display a credential. Verify the service, account, project and recipient. Keep browser state, debugging, clipboard, screenshots and recordings inaccessible to the agent. Stop on a changed origin, unexpected form or ambiguous account. An unsupported site requires manual work in a separate trusted environment. A generic fill-by-selector tool is out of scope.
+
+## Release boundaries
+
+| Stage | Evidence required to move forward |
+| --- | --- |
+| Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
+| Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
+| GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
+| Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |
+| Team and sync | Tenant separation tests across storage, queues, devices and recovery, plus documented export, deletion and offline behavior |
+
+The later stages require separate design and review before implementation. No stage requires a hosted account for local use.
+
+## References
+
+- [GitHub Actions secret endpoints](https://docs.github.com/en/rest/actions/secrets) and [client-side encryption](https://docs.github.com/en/rest/guides/encrypting-secrets-for-the-rest-api)
+- [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+- [OWASP guidance for AI agents](https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html) and [multi-tenant applications](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)
