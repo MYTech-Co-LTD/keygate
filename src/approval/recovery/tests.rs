@@ -57,6 +57,7 @@ struct Driver<'a> {
     scope: &'static str,
     writer: Writer<'a>,
     register: Register,
+    evidence: Option<Evidence>,
     events: Vec<Event>,
     stored: Option<Packet>,
     displayed: Option<Object<Delivery>>,
@@ -64,13 +65,29 @@ struct Driver<'a> {
 
 impl<'a> Driver<'a> {
     fn new(policy: &'a [u8], request: &'a [u8], scope: &'static str) -> Self {
-        let register = Register::Confirmed(None);
+        // This is the only installation step. Restart must never call it.
+        let initial = Snapshot {
+            installation: 1,
+            commit_id: 0,
+            policy_generation: 1,
+            policy: Arc::from(policy),
+            attempt: None,
+        };
+        let register = Register::Confirmed(initial.clone());
+        let evidence = Some(Evidence(initial.clone()));
         Self {
             policy,
             request,
             scope,
-            writer: Writer::restore(policy, REVIEWER, None, &register),
+            writer: Writer::restore(
+                policy,
+                REVIEWER,
+                Store::Present(initial),
+                &register,
+                evidence.as_ref(),
+            ),
             register,
+            evidence,
             events: Vec::new(),
             stored: None,
             displayed: None,
@@ -82,8 +99,13 @@ impl<'a> Driver<'a> {
     }
 
     fn restart(&mut self) {
-        let saved = self.writer.record.take();
-        self.writer = Writer::restore(self.policy, REVIEWER, saved, &self.register);
+        self.writer = Writer::restore(
+            self.policy,
+            REVIEWER,
+            self.writer.store.clone(),
+            &self.register,
+            self.evidence.as_ref(),
+        );
     }
 
     fn review(&mut self) -> Option<Arc<Approval>> {
@@ -122,15 +144,15 @@ impl<'a> Driver<'a> {
         self.begin_consumption(grant) && self.register.mark() && self.commit_consumption()
     }
 
-    fn acknowledge(&mut self, receipt: &Record) -> bool {
-        if !self.register.confirm(&self.writer.record, receipt) {
+    fn acknowledge(&mut self, receipt: &Snapshot) -> bool {
+        if !self.register.confirm(&self.writer.store, receipt) {
             return false;
         }
         self.events.push(Confirmed);
         true
     }
 
-    fn pending(&self) -> Record {
+    fn pending(&self) -> Snapshot {
         let Register::Pending(change) = &self.register else {
             panic!("missing pending change")
         };
@@ -138,18 +160,24 @@ impl<'a> Driver<'a> {
     }
 
     fn confirm(&mut self) {
-        assert!(self.acknowledge(&self.pending()));
+        // Only the driver observing a live commit supplies fresh evidence.
+        // A delayed receipt may complete the register without providing it.
+        assert!(!self.writer.stopped);
+        let observed = self.pending();
+        assert!(self.acknowledge(&observed));
+        self.evidence = Some(Evidence(observed));
     }
 
     fn check_confirmation(&self, result: Option<Outcome>) {
-        let Register::Confirmed(Some(record)) = &self.register else {
+        let Register::Confirmed(snapshot) = &self.register else {
             panic!("missing independent confirmation")
         };
+        let record = snapshot.attempt.as_ref().unwrap();
         assert!(self.displayed.as_ref() == Some(record.delivery.as_ref()));
         assert_eq!(record.sequence, 1);
-        assert_eq!(record.commit_id, if result.is_some() { 2 } else { 1 });
+        assert_eq!(snapshot.commit_id, if result.is_some() { 2 } else { 1 });
         assert_eq!(record.result, result);
-        assert!(self.writer.record.as_ref() == Some(record));
+        assert!(self.writer.store.snapshot() == Some(snapshot));
     }
 
     fn read(&mut self) -> bool {
@@ -208,6 +236,16 @@ impl<'a> Driver<'a> {
         self.receive(packet, outcome)
     }
 
+    fn complete(&mut self, outcome: Outcome) -> Arc<Approval> {
+        let old = self.start();
+        let reply = self.send(outcome);
+        assert!(self.writer.accept(reply));
+        assert!(self.writer.save(&mut self.register));
+        self.confirm();
+        assert_eq!(self.writer.status(&self.register), Status::Known(outcome));
+        old
+    }
+
     fn expect_blocked(&mut self, old: &Arc<Approval>, status: Status, before: &[Event]) {
         assert_eq!(self.writer.status(&self.register), status);
         assert!(self.review().is_none());
@@ -227,7 +265,7 @@ impl<'a> Driver<'a> {
     }
 
     fn expect_stopped(&mut self, old: &Arc<Approval>, before: &[Event]) {
-        let saved = self.writer.record.clone();
+        let saved = self.writer.store.clone();
         let register = self.register.clone();
         // Preview remains available. Both targets qualify for review in this
         // fixture, so rejection of the other scope cannot be a policy denial.
@@ -245,9 +283,26 @@ impl<'a> Driver<'a> {
                 .is_none()
         );
         self.expect_blocked(old, Status::Stopped, before);
-        assert!(self.writer.record == saved);
+        assert!(!self.writer.replace_policy(&mut self.register, self.policy));
+        assert!(self.writer.store == saved);
         assert!(self.register == register);
         assert_eq!(self.writer.status(&self.register), Status::Stopped);
+    }
+
+    fn expect_recovery_stop(&mut self, old: &Arc<Approval>, before: &[Event]) {
+        let image = self.writer.store.clone();
+        let register = self.register.clone();
+        let evidence = self.evidence.clone();
+        for _ in 0..2 {
+            self.restart();
+            assert!(!self.commit_consumption());
+            self.expect_stopped(old, before);
+            // In particular, never replace a missing or unreadable image
+            // with a new installation or repair a stale copy on startup.
+            assert!(self.writer.store == image);
+            assert!(self.register == register);
+            assert!(self.evidence == evidence);
+        }
     }
 }
 
@@ -305,7 +360,7 @@ fn t14_revoke_on_either_side_of_consumption_prevents_the_read() {
     let grant = before.review().unwrap();
     assert!(before.writer.revoke(REVIEWER, &grant));
     assert!(!before.consume(&grant));
-    assert!(before.writer.record.is_none());
+    assert!(before.writer.store.attempt().is_none());
     assert!(!before.read());
     assert!(before.handoff().is_none());
     before.check_observations(&[]);
@@ -353,9 +408,12 @@ fn t23_confirmed_consumption_blocks_a_new_review_after_restart() {
     let mut pending = Driver::staging();
     let old = pending.review().unwrap();
     assert!(pending.consume(&old));
+    let delayed = pending.pending();
     pending.restart();
     pending.expect_blocked(&old, Status::Stopped, &[Consumed]);
-    pending.confirm();
+    assert!(pending.acknowledge(&delayed));
+    pending.expect_blocked(&old, Status::Stopped, &[Consumed, Confirmed]);
+    pending.restart();
     pending.expect_blocked(&old, Status::Stopped, &[Consumed, Confirmed]);
 }
 
@@ -389,14 +447,20 @@ fn t26_only_confirmed_results_survive_and_neither_rearms_the_grant() {
     for outcome in [Outcome::Applied, Outcome::NotApplied] {
         let mut run = Driver::staging();
         let old = run.start();
-        let stale = run.writer.record.clone();
+        let stale = run.writer.store.clone();
         let reply = run.send(outcome);
         assert!(run.writer.accept(reply));
         assert!(run.writer.save(&mut run.register));
         assert_eq!(run.writer.status(&run.register), Status::Stopped);
         assert!(run.review().is_none());
         run.confirm();
-        let outdated = Writer::restore(run.policy, REVIEWER, stale, &run.register);
+        let outdated = Writer::restore(
+            run.policy,
+            REVIEWER,
+            stale,
+            &run.register,
+            run.evidence.as_ref(),
+        );
         assert_eq!(outdated.status(&run.register), Status::Stopped);
         assert!(
             outdated
@@ -423,7 +487,7 @@ fn t26_only_confirmed_results_survive_and_neither_rearms_the_grant() {
         let fresh = run.review().unwrap();
         assert!(!run.consume(&old));
         assert!(run.consume(&fresh));
-        assert_eq!(run.writer.record.as_ref().unwrap().sequence, 2);
+        assert_eq!(run.writer.store.attempt().unwrap().sequence, 2);
     }
 }
 
@@ -445,25 +509,27 @@ fn t27_interruption_during_consumption_stops_all_writes() {
     };
     assert!(!unfinished.commit_consumption());
     assert!(!unfinished.acknowledge(&intent));
-    assert!(unfinished.writer.record.is_none());
+    assert!(unfinished.writer.store.attempt().is_none());
     unfinished.expect_stopped(&grant, &[]);
     unfinished.restart();
     assert!(unfinished.register == Register::Registering(intent));
-    assert!(unfinished.writer.record.is_none());
+    assert!(unfinished.writer.store.attempt().is_none());
     unfinished.expect_stopped(&grant, &[]);
 
     // A stop at the atomic replacement can leave either complete image.
     // The new image also covers losing confirmation after local commit.
     for landed in [false, true] {
         let mut run = Driver::new(&policy, ENVIRONMENT, "environment");
+        let initial = run.writer.store.clone();
         let grant = run.review().unwrap();
         assert!(run.begin_consumption(&grant));
         assert!(run.register.mark());
         assert!(!run.register.mark());
         let pending = run.pending();
-        assert!(run.displayed.as_ref() == Some(pending.delivery.as_ref()));
-        assert_eq!(pending.result, None);
-        assert_eq!((pending.commit_id, pending.sequence), (1, 1));
+        let attempt = pending.attempt.as_ref().unwrap();
+        assert!(run.displayed.as_ref() == Some(attempt.delivery.as_ref()));
+        assert_eq!(attempt.result, None);
+        assert_eq!((pending.commit_id, attempt.sequence), (1, 1));
         assert!(!run.acknowledge(&pending));
         let expected: &[Event] = if landed {
             assert!(run.commit_consumption());
@@ -476,7 +542,12 @@ fn t27_interruption_during_consumption_stops_all_writes() {
         for _ in 0..2 {
             run.restart();
             assert!(run.pending() == pending);
-            assert!(run.writer.record.as_ref() == landed.then_some(&pending));
+            let expected_image = if landed {
+                Some(&pending)
+            } else {
+                initial.snapshot()
+            };
+            assert!(run.writer.store.snapshot() == expected_image);
             assert!(!run.commit_consumption());
             run.expect_stopped(&grant, expected);
         }
@@ -489,18 +560,20 @@ fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
     for outcome in [Outcome::Applied, Outcome::NotApplied] {
         let mut run = Driver::new(&policy, ENVIRONMENT, "environment");
         let old = run.start();
-        let Register::Confirmed(Some(consumption)) = run.register.clone() else {
+        let Register::Confirmed(consumption) = run.register.clone() else {
             panic!("missing consumption receipt")
         };
         let reply = run.send(outcome);
         assert!(run.writer.accept(reply));
         assert!(run.writer.save(&mut run.register));
         let result = run.pending();
-        assert_eq!(result.result, Some(outcome));
-        assert_eq!(result.sequence, consumption.sequence);
+        let attempt = result.attempt.as_ref().unwrap();
+        let consumed = consumption.attempt.as_ref().unwrap();
+        assert_eq!(attempt.result, Some(outcome));
+        assert_eq!(attempt.sequence, consumed.sequence);
         assert_eq!(result.commit_id, consumption.commit_id + 1);
-        assert!(result.delivery == consumption.delivery);
-        assert!(run.writer.record.as_ref() == Some(&result));
+        assert!(attempt.delivery == consumed.delivery);
+        assert!(run.writer.store.snapshot() == Some(&result));
 
         let mut expected = vec![Consumed, Confirmed, Read, Handoff];
         if outcome == Outcome::Applied {
@@ -515,7 +588,7 @@ fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
         let mut no_result = consumption.clone();
         no_result.commit_id = result.commit_id;
         let mut opposite = result.clone();
-        opposite.result = Some(match outcome {
+        opposite.attempt.as_mut().unwrap().result = Some(match outcome {
             Outcome::Applied => Outcome::NotApplied,
             Outcome::NotApplied => Outcome::Applied,
         });
@@ -523,11 +596,180 @@ fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
             for stale in [&consumption, &old_number, &no_result, &opposite] {
                 assert!(!run.acknowledge(stale));
                 assert!(run.pending() == result);
-                assert!(run.writer.record.as_ref() == Some(&result));
+                assert!(run.writer.store.snapshot() == Some(&result));
                 run.expect_stopped(&old, &expected);
             }
             run.restart();
             run.expect_stopped(&old, &expected);
         }
     }
+}
+
+#[test]
+fn t29_missing_damaged_or_older_storage_stays_stopped() {
+    let policy = review_policy(&["environment", "repository"]);
+    let mut run = Driver::new(&policy, ENVIRONMENT, "environment");
+    let empty = run.writer.store.clone();
+    let unused = run.review().unwrap();
+    // Loss of an empty store cannot be treated as a verified first install.
+    for image in [Store::Missing, Store::Unreadable] {
+        run.writer.store = image;
+        run.expect_recovery_stop(&unused, &[]);
+    }
+    run.writer.store = empty.clone();
+    run.restart();
+    assert_eq!(run.writer.status(&run.register), Status::Available);
+
+    let old = run.start();
+    let unresolved = run.writer.store.clone();
+    let reply = run.send(Outcome::Applied);
+    assert!(run.writer.accept(reply));
+    assert!(run.writer.save(&mut run.register));
+    run.confirm();
+    let events = [Consumed, Confirmed, Read, Handoff, Write, Confirmed];
+    run.check_observations(&events);
+    let current = run.writer.store.snapshot().unwrap().clone();
+    let attempt = current.attempt.as_ref().unwrap();
+    assert_eq!(attempt.sequence, unresolved.attempt().unwrap().sequence);
+    assert_eq!(unresolved.attempt().unwrap().result, None);
+    assert_eq!(attempt.result, Some(Outcome::Applied));
+
+    // Also keep the current commit number while damaging just the result.
+    let mut changed = current.clone();
+    changed.attempt.as_mut().unwrap().result = Some(Outcome::NotApplied);
+    let mut foreign = current.clone();
+    foreign.installation += 1;
+    for image in [
+        Store::Missing,
+        Store::Unreadable,
+        empty,
+        unresolved,
+        Store::Present(changed),
+        Store::Present(foreign),
+    ] {
+        run.writer.store = image;
+        run.expect_recovery_stop(&old, &events);
+    }
+
+    // The previous complete store would reopen a destination now reserved
+    // by a later attempt. Restore it without changing the current register.
+    run.writer.store = Store::Present(current.clone());
+    run.restart();
+    assert_eq!(
+        run.writer.status(&run.register),
+        Status::Known(Outcome::Applied)
+    );
+    let later = run.start();
+    assert_eq!(run.writer.store.attempt().unwrap().sequence, 2);
+    run.writer.store = Store::Present(current);
+    let mut reserved = events.to_vec();
+    reserved.extend([Consumed, Confirmed]);
+    run.expect_recovery_stop(&later, &reserved);
+
+    check_policy_rollback_without_an_attempt(&policy);
+}
+
+fn check_policy_rollback_without_an_attempt(policy: &[u8]) {
+    let mut fixture: Value = serde_json::from_slice(policy).unwrap();
+    let mut rule = fixture["rules"][0].clone();
+    rule["delivery"]["source"]["revision"] = 8.into();
+    rule["decision"] = "match".into();
+    let added = serde_json::to_vec(&rule["delivery"]).unwrap();
+    fixture["rules"].as_array_mut().unwrap().push(rule);
+    let replacement = serde_json::to_vec(&fixture).unwrap();
+    assert_eq!(crate::preview(policy, &added), crate::Decision::Deny);
+    assert_eq!(crate::preview(&replacement, &added), crate::Decision::Match);
+    for request in [REPOSITORY, ENVIRONMENT] {
+        assert_eq!(crate::preview(policy, request), crate::Decision::Review);
+        assert_eq!(
+            crate::preview(&replacement, request),
+            crate::Decision::Review
+        );
+    }
+    let mut run = Driver::new(policy, ENVIRONMENT, "environment");
+    let previous = run.writer.store.snapshot().unwrap().clone();
+    let old = run.review().unwrap();
+    assert!(run.writer.replace_policy(&mut run.register, &replacement));
+    run.policy = &replacement;
+    assert_eq!(run.writer.status(&run.register), Status::Stopped);
+    run.confirm();
+    run.restart();
+    assert_eq!(run.writer.status(&run.register), Status::Available);
+    assert!(!run.consume(&old));
+    let current = run.writer.store.snapshot().unwrap().clone();
+    assert!(previous.attempt.is_none() && current.attempt.is_none());
+    assert_eq!(current.commit_id, previous.commit_id + 1);
+    assert_eq!(current.policy_generation, previous.policy_generation + 1);
+    assert!(current.policy.as_ref() == replacement);
+
+    // Retain the new commit and vary one field at a time. Give the writer
+    // the policy from the restored image so that it cannot rely on a hint.
+    let mut old_bytes = current.clone();
+    old_bytes.policy = previous.policy.clone();
+    let mut old_generation = current;
+    old_generation.policy_generation = previous.policy_generation;
+    for (image, bytes) in [
+        (previous, policy),
+        (old_bytes, policy),
+        (old_generation, replacement.as_slice()),
+    ] {
+        run.writer.store = Store::Present(image);
+        run.policy = bytes;
+        run.expect_recovery_stop(&old, &[Confirmed]);
+    }
+}
+
+#[test]
+fn t30_matching_copies_without_independent_evidence_stop_both_histories() {
+    let policy = review_policy(&["environment", "repository"]);
+    let mut normal = Driver::new(&policy, ENVIRONMENT, "environment");
+    let mut rolled = Driver::new(&policy, ENVIRONMENT, "environment");
+    let original = normal.complete(Outcome::NotApplied);
+    rolled.complete(Outcome::NotApplied);
+    let saved = rolled.writer.store.clone();
+    let registered = rolled.register.clone();
+    assert!(normal.writer.store == saved && normal.register == registered);
+    normal.restart();
+    assert_eq!(
+        normal.writer.status(&normal.register),
+        Status::Known(Outcome::NotApplied)
+    );
+    assert!(normal.review().is_some());
+    let extra = rolled.complete(Outcome::Applied);
+    assert!(rolled.writer.store.snapshot() == rolled.evidence.as_ref().map(|e| &e.0));
+    let first = [Consumed, Confirmed, Read, Handoff, Confirmed];
+    let mut both = first.to_vec();
+    both.extend([Consumed, Confirmed, Read, Handoff, Write, Confirmed]);
+    normal.check_observations(&first);
+    rolled.check_observations(&both);
+    rolled.writer.store = saved;
+    rolled.register = registered;
+    assert!(normal.policy == rolled.policy);
+    assert!(normal.writer.store == rolled.writer.store);
+    assert!(normal.register == rolled.register);
+    let earlier = &normal.evidence.as_ref().unwrap().0;
+    let later = &rolled.evidence.as_ref().unwrap().0;
+    assert!(normal.writer.store.snapshot() == Some(earlier));
+    assert_eq!(earlier.installation, later.installation);
+    assert_eq!((earlier.commit_id, later.commit_id), (2, 4));
+    // Positive evidence of a newer commit also rules out the older pair.
+    rolled.expect_recovery_stop(&extra, &both);
+
+    // A matching commit number alone cannot bind evidence to an installation
+    // or distinguish two conflicting results for the same attempt.
+    let mut other_installation = normal.writer.store.snapshot().unwrap().clone();
+    other_installation.installation += 1;
+    let mut other_result = normal.writer.store.snapshot().unwrap().clone();
+    other_result.attempt.as_mut().unwrap().result = Some(Outcome::Applied);
+    for mismatch in [other_installation, other_result] {
+        normal.evidence = Some(Evidence(mismatch));
+        normal.expect_recovery_stop(&original, &first);
+    }
+
+    // Both writers now have identical recovery inputs and no evidence from
+    // outside the pair. Only the driver knows about the additional write.
+    normal.evidence = None;
+    rolled.evidence = None;
+    normal.expect_recovery_stop(&original, &first);
+    rolled.expect_recovery_stop(&extra, &both);
 }

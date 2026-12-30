@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart and interrupted confirmations |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations and rollback |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below and two [interrupted confirmation cases](#interrupted-confirmations) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all nine cases on Ubuntu and macOS. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations) and two [rollback cases](#missing-and-rolled-back-records) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all eleven cases on Ubuntu and macOS. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -132,7 +132,25 @@ In these fixtures both the environment and repository rules require review. A fr
 | T27 | Stop during registration. Separately, mark the change in progress and interrupt the atomic local replacement with either the old or new image remaining. Leave confirmation unfinished. | An early receipt cannot commit the change. The writer stops with zero reads, handoffs and receiver writes in every run. |
 | T28 | Save each possible outcome. Interrupt confirmation, submit a new proposal and restart. Deliver the earlier receipt, a stale commit number with matching contents and the current number with either a missing or an opposite outcome. | No definitive result is visible and neither target opens. The pending entry, saved result and receiver's stored packet stay unchanged. |
 
-The first consumption uses destination sequence 1 and commit 1. Saving its result keeps sequence 1 and uses commit 2. T26 supplies the positive control for both confirmed outcomes. These checks assume a verified empty installation and one writer. They cannot detect a rollback of both copies together. They do not run an OS service, persist data, test a power loss or contact a provider. The other 29 criteria remain open.
+The first consumption uses destination sequence 1 and commit 1. Saving its result keeps sequence 1 and uses commit 2. T26 supplies the positive control for both confirmed outcomes. In T23 a delayed receipt can finish a pending entry, but the writer still lacks independent evidence after a second restart.
+
+## Missing and rolled back records
+
+```sh
+cargo test --locked --lib approval::recovery::tests::t29
+cargo test --locked --lib approval::recovery::tests::t30
+```
+
+The driver starts with a verified installation and records an independent observation when it witnesses a live confirmation. Recovery can use that observation only if the driver supplies it separately. The writer compares immutable snapshots by value. Installation identity, commit number, policy bytes, policy generation, attempt and outcome must agree.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T29 | Remove the store, make it unreadable or restore an earlier image. Vary the result for the same attempt. Change policy without an attempt, then restore older policy bytes or an older generation. | Across two restarts the writer preserves the input, creates no store and blocks both scopes. The current verified image still works. |
+| T30 | Start both histories with a confirmed non-write. In one, send again with a fresh approval, observe a write and roll both copies back. Withhold independent evidence from both histories. | The two visible pairs are equal. Only the driver observes the extra handoff and write. Both writers stop. No further read, handoff or write occurs. |
+
+T30 also checks a current positive observation, evidence of a newer commit and conflicting evidence with the same commit number. The model cannot determine from the two copies alone which history occurred. It tests the decision to stop when evidence is absent or inconsistent. A source of independent evidence for real installations remains an open design question.
+
+All eleven cases assume one writer. They do not run an OS service, persist data, test a power loss or contact a provider. The other 27 criteria remain open.
 
 ## GitHub Actions
 

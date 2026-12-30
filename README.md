@@ -59,7 +59,9 @@ cargo test --locked --lib approval::recovery::
 
 The [first seven scenarios](docs/testing-handbook.md#first-seven-m4-scenarios) include a receiver that writes once and loses its reply. After a simulated restart the writer sees the same record as if it had stopped before sending. It holds the destination and refuses to retry.
 
-Two [interrupted confirmation tests](docs/testing-handbook.md#interrupted-confirmations) check a wider stop. If the writer cannot verify that its record is current, it refuses new work even for a different destination. A late confirmation for a prior commit cannot release a saved result. All nine scenarios use memory only. They do not exercise disk storage or an actual reboot.
+Two [interrupted confirmation tests](docs/testing-handbook.md#interrupted-confirmations) check a wider stop. If the writer cannot verify that its record is current, it refuses new work even for a different destination. A late confirmation for a prior commit cannot release a saved result.
+
+The [two rollback tests](docs/testing-handbook.md#missing-and-rolled-back-records) show why matching backups are insufficient. If both copies came from before a write, they can agree and still omit it. Without independent evidence of freshness, the writer stops. All eleven scenarios use memory only. They do not test a real disk, reboot or proof mechanism.
 
 ## Run the macOS isolation experiment
 
@@ -74,7 +76,7 @@ Two restricted test processes exchange a proposal and a single reply. Only the e
 ## Roadmap
 
 1. **Current** — Offline policy preview, test-only approval and recovery models, and a synthetic macOS isolation experiment.
-2. **Next** — Evaluate the remaining 29 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery from stale records.
+2. **Next** — Evaluate the remaining 27 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and reconciliation of uncertain outcomes.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
 See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.

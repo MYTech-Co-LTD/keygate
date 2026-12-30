@@ -5,39 +5,73 @@ use super::{Approval, Attempt, Outcome, Session};
 use crate::model::{Delivery, Object, Source};
 use std::sync::Arc;
 
-// One atomic replacement spends the approval, advances the destination
-// sequence and reserves it for this attempt. Saving the result advances the
-// commit number again, without changing the destination sequence.
+// Only the attempt travels to the simulated receiver. The policy and
+// installation metadata stay in the recovery fixtures.
 #[derive(Clone, Eq, PartialEq)]
-struct Record {
-    commit_id: u64,
+struct AttemptRecord {
     sequence: u64,
     delivery: Arc<Object<Delivery>>,
     result: Option<Outcome>,
 }
 
-fn next_commit(saved: &Option<Record>) -> Option<u64> {
-    saved.as_ref().map_or(0, |r| r.commit_id).checked_add(1)
+// Every durable change advances the commit number. Only consumption
+// advances the destination sequence. Policy edits have their own generation.
+#[derive(Clone, Eq, PartialEq)]
+struct Snapshot {
+    installation: u64,
+    commit_id: u64,
+    policy_generation: u64,
+    policy: Arc<[u8]>,
+    attempt: Option<AttemptRecord>,
 }
 
+#[derive(Clone, Eq, PartialEq)]
+enum Store {
+    Missing,
+    Unreadable,
+    Present(Snapshot),
+}
+
+impl Store {
+    fn snapshot(&self) -> Option<&Snapshot> {
+        match self {
+            Self::Present(snapshot) => Some(snapshot),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
+
+    fn attempt(&self) -> Option<&AttemptRecord> {
+        self.snapshot()?.attempt.as_ref()
+    }
+
+    fn next(&self) -> Option<Snapshot> {
+        let mut next = self.snapshot()?.clone();
+        next.commit_id = next.commit_id.checked_add(1)?;
+        Some(next)
+    }
+}
+
+// The driver can withhold this observation of a confirmed commit. It is
+// outside the pair being restored. No real proof mechanism is modeled.
+#[derive(Clone, Eq, PartialEq)]
+struct Evidence(Snapshot);
+
 // The driver keeps this separately from the writer's simulated storage.
-// Compare immutable records by value. Confirmed(None) means a verified
-// empty installation. Missing evidence must never create that state.
+// Compare immutable synthetic snapshots by value.
 #[derive(Clone, Eq, PartialEq)]
 enum Register {
-    Confirmed(Option<Record>),
-    Registering(Record),
-    Pending(Record),
+    Confirmed(Snapshot),
+    Registering(Snapshot),
+    Pending(Snapshot),
 }
 
 impl Register {
-    fn current(&self, saved: &Option<Record>) -> bool {
-        matches!(self, Self::Confirmed(previous) if previous == saved)
+    fn current(&self, saved: &Store) -> bool {
+        matches!(self, Self::Confirmed(previous) if saved.snapshot() == Some(previous))
     }
 
-    fn begin(&mut self, saved: &Option<Record>, next: &Record) {
+    fn begin(&mut self, saved: &Store, next: &Snapshot) {
         assert!(self.current(saved));
-        assert_eq!(next_commit(saved), Some(next.commit_id));
         *self = Self::Registering(next.clone());
     }
 
@@ -51,24 +85,28 @@ impl Register {
         true
     }
 
-    fn commit(&self, saved: &mut Option<Record>, next: &Record) -> bool {
+    fn commit(&self, saved: &mut Store, next: &Snapshot) -> bool {
+        let Some(previous) = saved.snapshot() else {
+            return false;
+        };
         if !matches!(self, Self::Pending(change) if change == next)
-            || next_commit(saved) != Some(next.commit_id)
+            || previous.installation != next.installation
+            || previous.commit_id.checked_add(1) != Some(next.commit_id)
         {
             return false;
         }
-        *saved = Some(next.clone());
+        *saved = Store::Present(next.clone());
         true
     }
 
     // Only the driver can produce the independent confirmation event.
-    fn confirm(&mut self, saved: &Option<Record>, receipt: &Record) -> bool {
+    fn confirm(&mut self, saved: &Store, receipt: &Snapshot) -> bool {
         if !matches!(self, Self::Pending(change) if change == receipt)
-            || saved.as_ref() != Some(receipt)
+            || saved.snapshot() != Some(receipt)
         {
             return false;
         }
-        *self = Self::Confirmed(Some(receipt.clone()));
+        *self = Self::Confirmed(receipt.clone());
         true
     }
 }
@@ -79,12 +117,12 @@ struct Sample {
 }
 
 struct Packet {
-    record: Record,
+    record: AttemptRecord,
     sample: Sample,
 }
 
 struct Reply {
-    record: Record,
+    record: AttemptRecord,
     outcome: Outcome,
 }
 
@@ -106,7 +144,7 @@ struct Live {
 }
 
 enum Step {
-    Preparing(Record),
+    Preparing(Snapshot),
     Consumed,
     Loaded(Sample),
     Sent,
@@ -115,7 +153,7 @@ enum Step {
 
 struct Writer<'a> {
     session: Session<'a>,
-    record: Option<Record>,
+    store: Store,
     live: Option<Live>,
     stopped: bool,
 }
@@ -124,22 +162,27 @@ impl<'a> Writer<'a> {
     fn restore(
         policy: &'a [u8],
         reviewer: &'a str,
-        saved: Option<Record>,
+        store: Store,
         register: &Register,
+        evidence: Option<&Evidence>,
     ) -> Self {
+        let verified = matches!(
+            (store.snapshot(), evidence),
+            (Some(image), Some(latest)) if image == &latest.0 && image.policy.as_ref() == policy
+        );
         Self {
-            stopped: !register.current(&saved),
-            record: saved,
+            stopped: !verified || !register.current(&store),
+            store,
             session: Session::new(policy, reviewer),
             live: None,
         }
     }
 
     fn status(&self, register: &Register) -> Status {
-        if self.stopped || !register.current(&self.record) {
+        if self.stopped || !register.current(&self.store) {
             return Status::Stopped;
         }
-        match &self.record {
+        match self.store.attempt() {
             None => Status::Available,
             Some(record) => match record.result {
                 Some(result) => Status::Known(result),
@@ -182,11 +225,11 @@ impl<'a> Writer<'a> {
         if !self.available(register) {
             return false;
         }
-        let previous = self.record.as_ref().map_or(0, |r| r.sequence);
-        let Some(sequence) = previous.checked_add(1) else {
+        let Some(mut next) = self.store.next() else {
             return false;
         };
-        let Some(commit_id) = next_commit(&self.record) else {
+        let previous = next.attempt.as_ref().map_or(0, |r| r.sequence);
+        let Some(sequence) = previous.checked_add(1) else {
             return false;
         };
         // Reuse M2's check of the exact approved caller and bounded input.
@@ -196,13 +239,12 @@ impl<'a> Writer<'a> {
         let Ok(delivery) = serde_json::from_slice(request) else {
             return false;
         };
-        let next = Record {
-            commit_id,
+        next.attempt = Some(AttemptRecord {
             sequence,
             delivery: Arc::new(delivery),
             result: None,
-        };
-        register.begin(&self.record, &next);
+        });
+        register.begin(&self.store, &next);
         self.live = Some(Live {
             grant: Arc::clone(grant),
             attempt,
@@ -218,7 +260,7 @@ impl<'a> Writer<'a> {
         let Step::Preparing(next) = &live.step else {
             return false;
         };
-        if !register.commit(&mut self.record, next) {
+        if !register.commit(&mut self.store, next) {
             return false;
         }
         live.step = Step::Consumed;
@@ -251,7 +293,7 @@ impl<'a> Writer<'a> {
         if self.status(register) != Status::Active {
             return false;
         }
-        let (Some(live), Some(record)) = (&mut self.live, &self.record) else {
+        let (Some(live), Some(record)) = (&mut self.live, self.store.attempt()) else {
             return false;
         };
         if !matches!(live.step, Step::Consumed) {
@@ -279,7 +321,7 @@ impl<'a> Writer<'a> {
             }
         };
         Some(Packet {
-            record: self.record.clone()?,
+            record: self.store.attempt()?.clone(),
             sample,
         })
     }
@@ -288,7 +330,7 @@ impl<'a> Writer<'a> {
         let Some(live) = &mut self.live else {
             return false;
         };
-        if !matches!(live.step, Step::Sent) || self.record.as_ref() != Some(&reply.record) {
+        if !matches!(live.step, Step::Sent) || self.store.attempt() != Some(&reply.record) {
             return false;
         }
         live.step = Step::Replied(reply.outcome);
@@ -307,23 +349,45 @@ impl<'a> Writer<'a> {
         else {
             return false;
         };
-        let Some(mut resolved) = self.record.clone() else {
+        let Some(mut resolved) = self.store.next() else {
             return false;
         };
-        let Some(commit_id) = next_commit(&self.record) else {
+        let Some(record) = &mut resolved.attempt else {
             return false;
         };
         if !self.session.report(attempt, Some(*result)) {
             return false;
         }
-        resolved.commit_id = commit_id;
-        resolved.result = Some(*result);
-        register.begin(&self.record, &resolved);
-        if !register.mark() || !register.commit(&mut self.record, &resolved) {
+        record.result = Some(*result);
+        if !self.commit_change(register, &resolved) {
             return false;
         }
         self.live = None;
         true
+    }
+
+    fn replace_policy(&mut self, register: &mut Register, policy: &'a [u8]) -> bool {
+        if !self.available(register) {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        let Some(generation) = next.policy_generation.checked_add(1) else {
+            return false;
+        };
+        next.policy_generation = generation;
+        next.policy = Arc::from(policy);
+        if !self.commit_change(register, &next) {
+            return false;
+        }
+        self.session.replace_policy(policy);
+        true
+    }
+
+    fn commit_change(&mut self, register: &mut Register, next: &Snapshot) -> bool {
+        register.begin(&self.store, next);
+        register.mark() && register.commit(&mut self.store, next)
     }
 }
 

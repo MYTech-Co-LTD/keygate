@@ -59,7 +59,9 @@ cargo test --locked --lib approval::recovery::
 
 [首批七项测试](docs/testing-handbook.md#first-seven-m4-scenarios)包含一个容易误判的场景。接收方写入了一次，但回复丢失。模拟重启后，执行器看到的记录与发送前中断时相同，因此保留目标占用，拒绝重试。
 
-另两项[独立确认中断测试](docs/testing-handbook.md#interrupted-confirmations)检查停写范围。执行器无法核实记录是否最新时，即使换个目标也不能发起写入。迟到的旧确认不能让执行器公布结果。九项测试都在内存中运行，未验证磁盘持久性或真实重启。
+[独立确认中断测试](docs/testing-handbook.md#interrupted-confirmations)检查停写范围。执行器无法核实记录是否最新时，即使换个目标也不能发起写入。迟到的旧确认不能让执行器公布结果。
+
+[两项回退测试](docs/testing-handbook.md#missing-and-rolled-back-records)说明了为什么两份记录一致仍有风险。如果它们都恢复到了写入前的版本，就会一起漏掉这笔写入。缺少独立的最新证明时，执行器必须停写。11 项测试都在内存中运行，未验证真实存储、重启或证明机制。
 
 ## 运行 macOS 隔离实验
 
@@ -74,7 +76,7 @@ cargo test --locked --lib approval::recovery::
 ## 路线图
 
 1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批、中断恢复和 macOS 进程隔离。
-2. **下一步** — 逐项验证[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)剩余的 29 项条件，包括审批人身份、跨租户隔离和旧记录恢复。
+2. **下一步** — 逐项验证[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)剩余的 27 项条件，包括审批人身份、跨租户隔离和未知结果的独立复核。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
 各阶段的验收条件见[项目里程碑](https://github.com/MYTech-Co-LTD/keygate/milestones)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。
