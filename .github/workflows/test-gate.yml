@@ -48,6 +48,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
-    - run: bash scripts/test-offline-macos.sh && /usr/bin/python3 -I tests/macos/run.py --separate-users
+    - run: bash scripts/test-offline-macos.sh && /usr/bin/python3 -I tests/macos/test_driver.py && /usr/bin/python3 -I tests/macos/run.py
+        --separate-users
     needs:
     - gate-static

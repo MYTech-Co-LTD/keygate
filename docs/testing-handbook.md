@@ -68,8 +68,11 @@ The simulator cannot establish caller identity, enforce an OS boundary or verify
 Run the [test driver](../tests/macos/run.py) on a trusted checkout as an ordinary macOS user. It requires `rustc`, `rustfmt`, Python 3 and the operating system's `sandbox-exec` tool. It compiles the fixtures directly and uses a new temporary directory. Neither fixture is included in the application.
 
 ```sh
+/usr/bin/python3 -I tests/macos/test_driver.py
 /usr/bin/python3 -I tests/macos/run.py
 ```
+
+The first command runs [failure tests](../tests/macos/test_driver.py). A missing compiler or fixture, invalid argument, unexpected tool output or timeout must cause a nonzero exit with a fixed diagnostic. The test for local execution checks that switching users is refused outside the hosted job. The second command runs the actual experiment.
 
 The [agent](../tests/macos/agent.rs) and [executor](../tests/macos/executor.rs) share one inherited Unix socket pair. Each program gets a different sandbox profile and must observe a permission error when binding a loopback socket. The agent can read a public proposal. It must fail to read or write the private files. The executor must fail to change its inputs or read the public proposal file. The driver rejects output on either process's stdout or stderr.
 
