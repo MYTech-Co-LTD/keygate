@@ -1,0 +1,21 @@
+name: Feature proposal
+description: Propose a workflow or improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use fictional names and examples only.
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe the operator, the agent and the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: boundary
+    attributes:
+      label: What must remain private?
+      description: Explain which actions should be refused and who can approve the others.
+    validations:
+      required: true
