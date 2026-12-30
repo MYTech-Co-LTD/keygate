@@ -1,0 +1,17 @@
+/target/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+*.sqlite*
+*.log
+*.har
+*.trace
+*.local.json
+/.keygate/
+/playwright/.auth/
