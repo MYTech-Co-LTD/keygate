@@ -1,0 +1,30 @@
+name: Unexpected behavior
+description: Report a reproducible problem with synthetic inputs.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Never include credentials, private paths, customer data or real policies.
+        [Report security concerns privately](https://github.com/MYTech-Co-LTD/keygate/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Revision and platform
+      description: Include the commit or tag, Rust version and operating system.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps with synthetic inputs
+      description: Start with an example file and describe the smallest change needed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+      description: Include the expected decision and process exit code if applicable.
+    validations:
+      required: true
