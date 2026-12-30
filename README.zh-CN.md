@@ -41,12 +41,22 @@ cargo build --locked
 
 本地策略文件中的身份是模拟数据。能改文件的人也能改变模拟结果。**请勿把本命令的结果直接用作生产操作的授权凭据。**
 
+## 验证一次性审批规则
+
+上面的环境示例返回 `review`。想了解后续审批如何生效，可以运行 Rust 测试中的模拟场景。
+
+```sh
+cargo test --locked --lib approval::
+```
+
+其中一项测试让 16 个线程争用同一份审批，只有一个能开始模拟操作。另一项模拟回执丢失，核对原操作的结果前不能重试。这些[测试](docs/testing-handbook.md#one-time-approval)只在单个会话的内存中运行，重启后状态丢失。CLI 没有新增审批命令，也不能授予实际执行权限。
+
 ## 路线图
 
-1. **当前** — 离线预览 GitHub Actions 仓库级与环境级 Secret 的投递规则。
+1. **当前** — 离线预览 GitHub Actions 仓库级与环境级 Secret 的投递规则，在测试中验证一次性审批。
 2. **下一步** — 隔离本地执行器与 Agent 可修改的代码，设计设备注册、恢复和审批流程。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
-各阶段的验收条件见[首个里程碑](https://github.com/MYTech-Co-LTD/keygate/milestone/1)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。
+各阶段的验收条件见[离线预览](https://github.com/MYTech-Co-LTD/keygate/milestone/1)、[一次性审批](https://github.com/MYTech-Co-LTD/keygate/milestone/2)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。
 
 欢迎[参与贡献](CONTRIBUTING.md)。安全问题请通过[私密报告入口](https://github.com/MYTech-Co-LTD/keygate/security/advisories/new)提交。项目采用 [Apache-2.0](LICENSE) 协议。

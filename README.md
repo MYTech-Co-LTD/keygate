@@ -41,13 +41,23 @@ A repository secret and an environment secret can have the same name and differe
 
 A local file can simulate a principal. Anyone who can edit that file can change the simulation. **Do not wire this CLI into a privileged workflow as an authorization check.**
 
+## Exercise the approval rules
+
+The environment example above returns `review`. To explore what an independent approval would mean, run the synthetic scenarios in the Rust test harness.
+
+```sh
+cargo test --locked --lib approval::
+```
+
+One test races 16 threads for the same approval. Another simulates a lost response and blocks a retry until the original attempt is reconciled. These [tests](docs/testing-handbook.md#one-time-approval) model one session in memory. Restarting the process discards its state. The CLI has no approval command and cannot grant permission to execute.
+
 ## Roadmap
 
-1. **Current** — Offline policy preview for GitHub Actions repository and environment secrets.
+1. **Current** — Offline policy preview for GitHub Actions repository and environment secrets, with one-time approval modeled in tests.
 2. **Next** — Isolate a local executor from agent-controlled code and establish device enrollment, recovery and approval boundaries.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
-See the [first milestone](https://github.com/MYTech-Co-LTD/keygate/milestone/1) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
+See the [preview milestone](https://github.com/MYTech-Co-LTD/keygate/milestone/1), [approval milestone](https://github.com/MYTech-Co-LTD/keygate/milestone/2) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
 
 [Contributions](CONTRIBUTING.md) are welcome. Please [report security concerns privately](https://github.com/MYTech-Co-LTD/keygate/security/advisories/new).
 

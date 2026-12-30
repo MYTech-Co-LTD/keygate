@@ -13,8 +13,27 @@ cargo test --locked --test preview
 | --- | --- | --- |
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
+| One-time approval | `cargo test --locked --lib approval::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
+
+## One-time approval
+
+The [test-only model](../src/approval/mod.rs) uses the [environment request](../examples/environment.json) and [policy](../examples/policy.json). Start with the [scenarios](../src/approval/tests.rs). The first command runs all approval cases. The second isolates the threaded cases in release mode.
+
+```sh
+cargo test --locked --lib approval::
+cargo test --release --locked --lib approval::tests::concurrent_
+```
+
+| Scenario | What to check |
+| --- | --- |
+| Another request also qualifies for review | The original approval still applies only to the first delivery. A formatting change preserves it. |
+| Operator revokes, replaces the policy or advances the clock to the deadline | The old approval cannot be used. Restoring the old policy cannot revive it. |
+| Multiple threads try to consume the same approval | Exactly one attempt starts. A simultaneous revocation and start cannot both succeed. |
+| Response is lost | Keep the session blocked until the designated reviewer reconciles the original attempt. A fresh approval is required even if the reviewer confirms no write occurred. |
+
+The harness chooses the identities, time and simulated results. The [design](superpowers/specs/2026-12-30-keygate-design.md#m2--offline-one-time-approval) defines what a single session can demonstrate. No test exercises live authentication, crash recovery or coordination across sessions. The CLI never receives approval handles.
 
 ## Reproduce offline
 
