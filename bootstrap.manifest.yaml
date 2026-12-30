@@ -27,6 +27,7 @@ layers:
       via: init-test-gate
       deployStrategy: none
       staticGate:
+        - cmd: /usr/bin/python3 scripts/render_test_gate.py --check
         - cmd: cargo fmt --all -- --check
         - cmd: cargo clippy --locked --all-targets -- -D warnings
       layers:
@@ -35,6 +36,10 @@ layers:
           needsApp: false
         - name: integration
           cmd: cargo test --locked --test preview
+          needsApp: false
+        - name: offline
+          runner: macos-15
+          cmd: bash scripts/test-offline-macos.sh
           needsApp: false
   auth:
     skip: Offline policy fixtures provide no live authentication.

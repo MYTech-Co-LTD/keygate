@@ -7,16 +7,22 @@ const ENV: &[u8] = include_bytes!("../examples/environment.json");
 const OTHER: &[u8] = include_bytes!("../examples/denied.json");
 const INVALID: &[u8] = b"{\"mode\":\"preview\",\"decision\":\"invalid\"}\n";
 
-fn run(args: &[&str], input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_keygate"))
+fn command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keygate"));
+    command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_clear()
         .env("GH_TOKEN", "synthetic-ambient-marker")
         .env("RUST_BACKTRACE", "1")
+        .stderr(Stdio::piped());
+    command
+}
+
+fn run(args: &[&str], input: &[u8]) -> Output {
+    let mut child = command()
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     // Invalid invocations may close stdin before the parent finishes writing.
@@ -28,10 +34,7 @@ fn run(args: &[&str], input: &[u8]) -> Output {
 
 fn check(output: Output, code: i32, expected: &[u8]) {
     assert_eq!(output.status.code(), Some(code));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(expected)
-    );
+    assert!(output.stdout == expected, "unexpected bytes on stdout");
     assert!(output.stderr.is_empty());
 }
 
@@ -53,6 +56,47 @@ fn command_reports_all_results_as_fixed_json_and_exit_codes() {
         b"{\"mode\":\"preview\",\"decision\":\"match\"}\n",
     );
     check(run(ARGS, b"{}"), 4, INVALID);
+}
+
+#[test]
+fn denials_do_not_identify_which_binding_changed() {
+    for (field, replacement) in [
+        ("/source/tenant", "another-tenant"),
+        ("/source/project", "another-project"),
+        ("/source/alias", "another-alias"),
+        ("/target/repository", "another-owner/orders"),
+        ("/target/name", "ANOTHER_NAME"),
+    ] {
+        let mut request: serde_json::Value = serde_json::from_slice(REPO).unwrap();
+        *request.pointer_mut(field).unwrap() = replacement.into();
+        let result = run(ARGS, &serde_json::to_vec(&request).unwrap());
+        check(result, 3, b"{\"mode\":\"preview\",\"decision\":\"deny\"}\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_valid_policy_is_rejected() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ARGS[2]);
+    let link = std::env::temp_dir().join(format!("keygate-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(file, &link).unwrap();
+    let output = run(&["preview", "--policy", link.to_str().unwrap()], REPO);
+    std::fs::remove_file(link).unwrap();
+    check(output, 4, INVALID);
+}
+
+#[test]
+fn a_closed_output_pipe_fails_silently() {
+    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/repository.json");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command()
+        .args(ARGS)
+        .stdin(std::fs::File::open(input).unwrap())
+        .stdout(writer)
+        .output()
+        .unwrap();
+    check(output, 4, b"");
 }
 
 #[test]

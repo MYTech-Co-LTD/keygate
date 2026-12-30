@@ -1,43 +1,53 @@
+# Generated from testgate.manifest.yaml by scripts/render_test_gate.py
 name: test-gate
 'on':
   pull_request:
-    branches: [main]
-  workflow_dispatch:
-
+    branches:
+    - main
+  workflow_dispatch: null
 permissions:
   contents: read
-
 concurrency:
   group: test-gate-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   gate-static:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - run: /usr/bin/python3 scripts/render_test_gate.py --check
+    - run: cargo fmt --all -- --check
+    - run: cargo clippy --locked --all-targets -- -D warnings
   test-unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs:
-      - gate-static
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo test --locked --lib
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - run: cargo test --locked --lib
+    needs:
+    - gate-static
   test-integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs:
-      - gate-static
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo test --locked --test preview
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - run: cargo test --locked --test preview
+    needs:
+    - gate-static
+  test-offline:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - run: bash scripts/test-offline-macos.sh
+    needs:
+    - gate-static
