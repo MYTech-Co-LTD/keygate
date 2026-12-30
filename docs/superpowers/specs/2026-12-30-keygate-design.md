@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — The offline simulation is approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
+**Status** — The offline preview and a test-only model of one-time approval are approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
 
 ## What the operator wants
 
@@ -46,7 +46,28 @@ The policy names the current tenant, project and principal. Each rule binds one 
 
 Return a fixed decision envelope with a preview marker. Do not print the input, paths, parse errors or credentials. The tool does not read a vault, inherit authority from the GitHub CLI, open a browser, write an audit file or contact a service. Test real process exit codes and both output streams using synthetic fixtures.
 
-## Live delivery after M1
+## M2 · Offline one-time approval
+
+Model a single review session inside the Rust library's tests. The test harness plays the operator and the caller using synthetic identities. It controls the current policy, reviewer and a monotonic clock. There is one outstanding operation per session. No approval data enters the CLI, public library API, JSON documents, disk or network. The normal build excludes the model.
+
+Only an explicit event from the designated reviewer can approve a request. The reviewer must differ from the simulated caller. Reuse the [preview contract](../../preview.md) and require a current `review` decision. A `match` remains a preview and cannot start an attempt. Bind approval to the caller and the complete parsed delivery, including tenant, project, alias, revision, operation, repository ID and name, scope, environment and secret name. JSON formatting is immaterial. A second valid rule cannot be substituted for the approved one.
+
+| Current state | Event and checks | Next state |
+| --- | --- | --- |
+| Idle or resolved | Reviewer approves an eligible delivery | Approved with a fresh in-memory identity and deadline |
+| Approved | Reviewer revokes that approval, its deadline is reached, or the policy fixture is replaced | Idle |
+| Approved | Under one lock, check the approval identity, caller, time, current policy and delivery, then consume the approval | In flight with a distinct attempt identity |
+| In flight | The original attempt reports a known outcome | Resolved as applied or not applied |
+| In flight | The original attempt reports a lost response | Unknown |
+| Unknown | The reviewer reconciles that exact attempt with a known outcome | Resolved as applied or not applied |
+
+The test clock starts at zero. A grant lasts 30 logical ticks, excluding the deadline. This is a fixture constant with no production time unit. Reject clock rollback and a deadline that would overflow. Treat every policy replacement as a new generation, even if the old policy is later restored. Invalid events leave the current operation unchanged. Concurrent consumption and revocation share the same lock. The first valid transition wins.
+
+No response leaves the attempt in flight. Neither an in-flight nor an unknown attempt permits a retry or a second approval. Time, revocation and policy replacement cannot clear those states. Both known outcomes retire the attempt. Even a confirmed non-write requires a fresh independent approval before trying again. The model never sends a request.
+
+This experiment covers a single session in a single process. Handles exist only as distinct allocations inside the test. Starting another session or restarting the process discards any coordination between them. The model cannot authenticate a reviewer, protect its own memory from the agent, establish an actual provider result or survive a crash. A live executor will need independent identity, isolation, durable coordination and trusted reconciliation before any real delivery.
+
+## Live delivery after offline modeling
 
 1. Authenticate the caller outside the agent workspace. Resolve the tenant and project from the authenticated session. Resolve the recipient using the executor's own trusted provider configuration.
 2. Enforce the exact source, revision, operation and recipient. The operator can approve a single action on a trusted display. Bind approval to all of these fields, the principal, a short lifetime and one use. Reject changed requests. Recheck policy and atomically consume the approval before accessing a credential.
@@ -65,6 +86,7 @@ Use a reviewed, site-specific adapter in an isolated browser before opening any 
 | Stage | Evidence required to move forward |
 | --- | --- |
 | Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
+| Offline approval model | Independent review of synthetic approval, exact binding, expiry, revocation, concurrent consumption and reconciliation tests. The CLI remains unchanged. |
 | Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
 | GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
 | Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |
@@ -77,3 +99,4 @@ The later stages require separate design and review before implementation. No st
 - [GitHub Actions secret endpoints](https://docs.github.com/en/rest/actions/secrets) and [client-side encryption](https://docs.github.com/en/rest/guides/encrypting-secrets-for-the-rest-api)
 - [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use)
 - [OWASP guidance for AI agents](https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html) and [multi-tenant applications](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)
+- [OWASP transaction authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html) on expiry, operation binding and single use
