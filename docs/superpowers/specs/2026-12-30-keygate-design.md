@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — Design for review. The first milestone is an offline simulation. None of the controls described for live credentials has been verified in a released product.
+**Status** — The offline simulation is approved for implementation. Live integrations remain proposals. None of the controls described for live credentials has been verified in a released product.
 
 ## What the operator wants
 

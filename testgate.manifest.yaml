@@ -1,0 +1,15 @@
+stack: rust-cli
+topology: single
+runner: ubuntu-24.04
+deploy:
+  strategy: none
+layers:
+  - name: unit
+    cmd: cargo test --locked --lib
+    needsApp: false
+  - name: integration
+    cmd: cargo test --locked --test preview
+    needsApp: false
+staticGate:
+  - cmd: cargo fmt --all -- --check
+  - cmd: cargo clippy --locked --all-targets -- -D warnings

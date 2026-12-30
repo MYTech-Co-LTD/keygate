@@ -1,5 +1,5 @@
-# Proposed bootstrap contract for the first offline milestone.
-# Layer selections describe intended setup. They do not report a successful CI run.
+# Bootstrap contract for the first offline milestone.
+# See .github/workflows for the GitHub-hosted checks and their permissions.
 project:
   name: KeyGate
   kind: new

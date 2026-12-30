@@ -51,6 +51,6 @@ assert!(output.stderr.is_empty());
 
 ## Wave 3 · Reproduction and review
 
-- [ ] Write a bilingual quick start, field and exit code reference, contributor guidance and a safe private reporting path. Include a working denied case.
-- [ ] Verify format, Clippy, unit tests and process tests against the locked dependencies. Repeat on a clean export offline. Compare the local and published Git trees.
-- [ ] Request an independent review. Require a reviewed pull request and track isolated remote CI separately from the local evidence. Leave deployment disabled.
+- [x] Write a bilingual quick start, field and exit code reference, contributor guidance and a safe private reporting path. Include a working denied case.
+- [x] Verify format, Clippy, unit tests and process tests against the locked dependencies. Repeat on a clean export offline. Compare the local and published Git trees.
+- [x] Request an independent review. Require a reviewed pull request and track isolated remote CI separately from the local evidence. Leave deployment disabled.

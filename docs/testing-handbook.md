@@ -32,4 +32,10 @@ Check that the last command returns a single `match` line and status 0. Try `env
 
 Tests establish the behavior of a simulator. They do not prove the identity of a caller, sandbox another process or test any live integration. Withhold changes that introduce a network dependency at runtime, expose input in process output or silently allow a broader destination.
 
-Public contributions must run without deployment privileges, shared writable state or long-lived credentials. Track remote build isolation in [issue #2](https://github.com/MYTech-Co-LTD/keygate/issues/2).
+## GitHub Actions
+
+[The test workflow](../.github/workflows/test-gate.yml) runs the four commands above on GitHub-hosted Ubuntu runners. On a pull request it checks the proposed merge with `main`. The manual trigger runs against the selected ref once the workflow is on the default branch. [The manifest](../testgate.manifest.yaml) lists the commands and dependencies. Keep both files in sync.
+
+Each job gets a fresh runner. The Rust jobs have read-only repository access, discard checkout credentials and use no shared writable cache, deployment environment or project secret. The hosted runner has network access for fetching dependencies. The offline check above tests a different property.
+
+[The contribution check](../.github/workflows/discipline.yml) reads PR metadata and issue state with a short-lived, read-only GitHub token. It never checks out the proposed code. For a feature or fix, reference an open issue in the same repository with a line such as `Closes #123`. External contributors need a maintainer to approve their workflow run. Inspect workflow edits and build scripts before granting approval. A passing check does not replace a maintainer's review.
