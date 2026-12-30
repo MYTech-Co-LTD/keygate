@@ -1,0 +1,15 @@
+{
+  "operation": "github.actions.set_secret",
+  "source": {
+    "tenant": "orchard",
+    "project": "orders",
+    "alias": "deploy",
+    "revision": 7
+  },
+  "target": {
+    "repository_id": 42001,
+    "repository": "orchard-demo/orders",
+    "scope": "repository",
+    "name": "DEPLOY_TOKEN"
+  }
+}
