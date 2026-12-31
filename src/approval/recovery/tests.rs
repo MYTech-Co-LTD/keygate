@@ -818,5 +818,6 @@ fn t30_matching_copies_without_independent_evidence_stop_both_histories() {
     rolled.expect_recovery_stop(&extra, &both);
 }
 
+mod handoff;
 mod lifecycle;
 mod reconciliation;

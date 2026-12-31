@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades and reinstall |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades, reinstall, invalidation and verified restore |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) and two [lifecycle cases](#upgrades-uninstall-and-reinstall) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all fifteen cases on Ubuntu and macOS. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) , two [lifecycle cases](#upgrades-uninstall-and-reinstall) and two [handoff cases](#invalidation-and-verified-restore) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all seventeen cases on Ubuntu and macOS. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -180,7 +180,22 @@ The [test driver](../src/approval/recovery/tests/lifecycle.rs) starts, stops and
 
 In T33 the migration changes only the format and the commit number. A late receipt completes the register but supplies no evidence. Only then does the driver provide the observation of the landed record. The old build cannot operate the migrated record, and a build may not skip a format. Both reserved destinations survive one migration. No step in these cases asks for the status of a stopped instance before it tries to write. T34 ends with a control. After the same uninstall and a verified reinstall, an installation without an unknown attempt is available again. Its earlier grant stays unusable.
 
-All fifteen cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 23 criteria remain open.
+## Invalidation and verified restore
+
+```sh
+cargo test --locked --lib approval::recovery::tests::handoff::
+```
+
+The [test driver](../src/approval/recovery/tests/handoff.rs) uses the model of the earlier cases without adding to it. It counts each read, handoff and receiver write separately and keeps every earlier permit.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T15 | Read the material. Revoke the approval, or stop the instance when its registration is lost. Separately hand off and lose contact, with and without a receiver write. | Nothing is handed off after the invalidation. After the lost contact exactly one handoff occurred. The destination stays reserved across two restarts, and nothing is read or handed off again. |
+| T37 | Confirm a non-write at one destination and leave another without a result. Approve a permit, then interrupt the instance again. Restore without evidence, with evidence of an older record, without the registration or without the end of the earlier instance. Repeat with all three verified and approve again. | Each missing part stops both destinations. With all three, the destination without a result stays reserved and no earlier permit starts a handoff at the other. The new approval causes one read, one handoff and one receiver write. The reserved destination is unchanged afterwards. |
+
+In T37 the earlier permits are the two already consumed and the one approved just before the last interruption. Each is tried while a new approval is pending, so a permit cannot spend that approval in its place. In each stopped state a proposal, a read and a handoff are tried at both destinations. After the new write, the two earlier records are compared with the records from before it. T35 remains open. The model has no output, log, audit or crash-report surface that could carry a marker.
+
+All seventeen cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 21 criteria remain open.
 
 ## GitHub Actions
 

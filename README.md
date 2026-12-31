@@ -67,7 +67,9 @@ The [two reconciliation tests](docs/testing-handbook.md#independent-reconciliati
 
 The [two lifecycle tests](docs/testing-handbook.md#upgrades-uninstall-and-reinstall) ask what an upgrade or a reinstall must prove. A new instance does not run until the driver confirms its registration, that earlier instances can no longer send and that its record is current. A stopped instance never resumes, so a later registration cannot revive its material. An interrupted migration or a reinstall without the earlier history keeps the writer stopped, and an unresolved destination stays reserved.
 
-All fifteen scenarios run in memory. Real storage, reboot behavior, reviewer identity, registration and sources of evidence remain unverified.
+The [two handoff tests](docs/testing-handbook.md#invalidation-and-verified-restore) ask what may be sent after something goes wrong. An invalidation seen after the material is read prevents the handoff. A lost contact keeps the destination reserved. After a verified restore, earlier permits send nothing and a new approval sends once.
+
+All seventeen scenarios run in memory. Real storage, reboot behavior, reviewer identity, registration and sources of evidence remain unverified.
 
 ## Run the macOS isolation experiment
 
@@ -82,7 +84,7 @@ Two restricted test processes exchange a proposal and a single reply. Only the e
 ## Roadmap
 
 1. **Current** — Offline policy preview, test-only approval and recovery models, and a synthetic macOS isolation experiment.
-2. **Next** — Evaluate the remaining 23 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery during upgrades.
+2. **Next** — Evaluate the remaining 21 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery during upgrades.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
 See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
