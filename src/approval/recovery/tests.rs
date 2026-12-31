@@ -17,6 +17,17 @@ const VERIFIED: Standing = Standing {
     retired: true,
 };
 
+// A policy record seeded at installation or copied by a test.
+fn policy_entry(policy: &[u8], generation: u64) -> PolicyRecord {
+    let fixture: Value = serde_json::from_slice(policy).unwrap();
+    PolicyRecord {
+        tenant: Arc::from(fixture["context"]["tenant"].as_str().unwrap()),
+        project: Arc::from(fixture["context"]["project"].as_str().unwrap()),
+        generation,
+        policy: Arc::from(policy),
+    }
+}
+
 // Derive the grant from the trusted policy fixture, never from a proposal.
 fn review_policy(scopes: &[&str]) -> Vec<u8> {
     let mut fixture: Value = serde_json::from_slice(POLICY).unwrap();
@@ -83,8 +94,7 @@ impl<'a> Driver<'a> {
             installation: INSTALLATION,
             commit_id: 0,
             format: FORMAT,
-            policy_generation: 1,
-            policy: Arc::from(policy),
+            policies: vec![policy_entry(policy, 1)],
             attempts: Vec::new(),
         };
         let register = Register::Confirmed(initial.clone());
@@ -743,15 +753,21 @@ fn check_policy_rollback_without_an_attempt(policy: &[u8]) {
     let current = run.writer.store.snapshot().unwrap().clone();
     assert!(previous.attempts.is_empty() && current.attempts.is_empty());
     assert_eq!(current.commit_id, previous.commit_id + 1);
-    assert_eq!(current.policy_generation, previous.policy_generation + 1);
-    assert!(current.policy.as_ref() == replacement);
+    let before = previous.policy("orchard", "orders").unwrap();
+    let after = current.policy("orchard", "orders").unwrap();
+    assert_eq!(after.generation, before.generation + 1);
+    assert!(after.policy.as_ref() == replacement);
 
     // Retain the new commit and vary one field at a time. Give the writer
     // the policy from the restored image so that it cannot rely on a hint.
+    let old_entry = before.clone();
     let mut old_bytes = current.clone();
-    old_bytes.policy = previous.policy.clone();
+    old_bytes.policy_mut("orchard", "orders").unwrap().policy = old_entry.policy.clone();
     let mut old_generation = current;
-    old_generation.policy_generation = previous.policy_generation;
+    old_generation
+        .policy_mut("orchard", "orders")
+        .unwrap()
+        .generation = old_entry.generation;
     for (image, bytes) in [
         (previous, policy),
         (old_bytes, policy),
@@ -822,3 +838,4 @@ mod handoff;
 mod lifecycle;
 mod reconciliation;
 mod steps;
+mod tenants;

@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades, reinstall, invalidation, verified restore and step order |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades, reinstall, invalidation, verified restore, step order and tenant isolation |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) , two [lifecycle cases](#upgrades-uninstall-and-reinstall) and two [handoff cases](#invalidation-and-verified-restore) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run eighteen cases on Ubuntu and macOS. [T01](#sample-replay-and-step-order) runs with the CLI process tests. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) , two [lifecycle cases](#upgrades-uninstall-and-reinstall) and two [handoff cases](#invalidation-and-verified-restore) and two [tenant cases](#renamed-requests-and-another-tenant) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run twenty cases on Ubuntu and macOS. [T01](#sample-replay-and-step-order) runs with the CLI process tests. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -211,7 +211,22 @@ T01 lives with the [CLI process tests](../tests/preview.rs). It starts the real 
 
 The program contains no networking code and depends only on the JSON parser. The network-restricted job described under [Test the network restriction on macOS](#test-the-network-restriction-on-macos) runs T01 with networking denied and confirms the restriction first. That job cannot show that no connection was attempted, and it takes no count of sends. The command-line tests must also refuse four deliberate changes to the program: a request printed to the error stream, a wrong exit code, a dropped preview marker and a second line. Two more changes to the model cover the reply before the handoff and a receipt accepted without regard to its content.
 
-All eighteen in-memory cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 19 criteria remain open.
+## Renamed requests and another tenant
+
+```sh
+cargo test --locked --lib approval::recovery::tests::tenants::
+```
+
+The [tenant test driver](../src/approval/recovery/tests/tenants.rs) seeds one service record with a policy for each tenant and project, then runs the writer for one of them. A view returns only attempts of the writer's tenant and project. A location is still occupied once across all tenants, and an unresolved reservation held by another tenant or project blocks a new proposal there with the same refusal as any other ineligible request. Only a policy naming the same tenant and project may replace its entry, and only while that scope holds no unresolved attempt. Replacing a policy touches only the calling tenant and project.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T18 | Leave one staging attempt unknown. Under the same tenant propose the same location again with another alias, revision, receiving account and repository name. Then switch the writer to another project of the same tenant and to another tenant. | Every renamed request is refused before approval. The other project and tenant see no record of it. No attempt, event or proof changes. The original tenant still sees the destination reserved and the old permit stays spent. |
+| T19 | Leave one environment-scope attempt unknown. The other tenant queries and contends for that location, then tries to replace a foreign policy and to replace its own. The original tenant requests the repository-scope secret of the same name. | The other tenant sees no record, gets the same refusal and changes nothing. Its foreign replacement is refused; its own succeeds while the first tenant remains unresolved, changing only its own policy entry. The original tenant cannot resend at the environment scope. The repository-scope item is a different location: one new approval, one handoff and one receiver write, while the environment scope remains reserved. At the end the original tenant's own unresolved attempt blocks its own policy replacement. |
+
+The tests seed the record with policies for the tenants and projects they use. A request identifier is assigned by the service on admission; each fresh proposal above is a new request.
+
+All twenty in-memory cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 17 criteria remain open.
 
 ## GitHub Actions
 

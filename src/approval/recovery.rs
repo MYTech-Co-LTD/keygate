@@ -2,9 +2,11 @@
 //! survive in the same synthetic, independently confirmed snapshot. An
 //! instance runs only after the driver verifies the registration, the end of
 //! earlier instances and the current record. A stopped instance never resumes.
+//! The record keeps one policy for each tenant and project, while a location
+//! is occupied once across them.
 
 use super::{Approval, Attempt, Outcome, Phase, Session};
-use crate::model::{Delivery, Object, Source, identifier};
+use crate::model::{Delivery, Object, Policy, Source, identifier};
 use std::sync::Arc;
 
 // Only the attempt travels to the simulated receiver. The policy and
@@ -25,6 +27,17 @@ struct AttemptRecord {
     result: Option<Outcome>,
 }
 
+// Each tenant and project keeps its own policy and generation. One record
+// holds every policy and attempt so that a location is occupied once across
+// tenants.
+#[derive(Clone, Eq, PartialEq)]
+struct PolicyRecord {
+    tenant: Arc<str>,
+    project: Arc<str>,
+    generation: u64,
+    policy: Arc<[u8]>,
+}
+
 // Every durable change advances the commit number. Only consumption
 // advances the destination sequence. Policy edits have their own generation.
 // An upgrade advances the record format once and keeps everything else.
@@ -33,20 +46,33 @@ struct Snapshot {
     installation: u64,
     commit_id: u64,
     format: u64,
-    policy_generation: u64,
-    policy: Arc<[u8]>,
+    policies: Vec<PolicyRecord>,
     attempts: Vec<AttemptRecord>,
 }
 
+// Records belong to the tenant and project of their source.
+fn own(record: &AttemptRecord, tenant: &str, project: &str) -> bool {
+    let source = &record.key.delivery.source;
+    source.tenant.as_str() == tenant && source.project.as_str() == project
+}
+
 impl Snapshot {
+    // Occupancy is by location, regardless of the tenant that holds it.
     fn at(&self, delivery: &Delivery) -> Option<&AttemptRecord> {
-        // A known result for an overlapping path must never hide an
-        // unresolved reservation for the same repository number.
-        let mut matching = self
-            .attempts
-            .iter()
-            .rev()
-            .filter(|record| record.key.delivery.overlaps_location(delivery));
+        self.latest_matching(|record| record.key.delivery.overlaps_location(delivery))
+    }
+
+    // What one tenant and project may see at a location.
+    fn view(&self, delivery: &Delivery, tenant: &str, project: &str) -> Option<&AttemptRecord> {
+        self.latest_matching(|record| {
+            own(record, tenant, project) && record.key.delivery.overlaps_location(delivery)
+        })
+    }
+
+    // A known result for an overlapping path must never hide an unresolved
+    // reservation for the same repository number.
+    fn latest_matching(&self, matched: impl Fn(&AttemptRecord) -> bool) -> Option<&AttemptRecord> {
+        let mut matching = self.attempts.iter().rev().filter(|record| matched(record));
         let latest = matching.next()?;
         if latest.result.is_none() {
             return Some(latest);
@@ -54,6 +80,41 @@ impl Snapshot {
         matching
             .find(|record| record.result.is_none())
             .or(Some(latest))
+    }
+
+    fn latest_own(&self, tenant: &str, project: &str) -> Option<&AttemptRecord> {
+        self.attempts
+            .iter()
+            .rev()
+            .find(|record| own(record, tenant, project))
+    }
+
+    fn latest_own_mut(&mut self, tenant: &str, project: &str) -> Option<&mut AttemptRecord> {
+        self.attempts
+            .iter_mut()
+            .rev()
+            .find(|record| own(record, tenant, project))
+    }
+
+    // An unresolved reservation another tenant or project holds at a location.
+    fn held_by_other(&self, delivery: &Delivery, tenant: &str, project: &str) -> bool {
+        self.attempts.iter().any(|record| {
+            record.result.is_none()
+                && record.key.delivery.overlaps_location(delivery)
+                && !own(record, tenant, project)
+        })
+    }
+
+    fn policy(&self, tenant: &str, project: &str) -> Option<&PolicyRecord> {
+        self.policies
+            .iter()
+            .find(|entry| entry.tenant.as_ref() == tenant && entry.project.as_ref() == project)
+    }
+
+    fn policy_mut(&mut self, tenant: &str, project: &str) -> Option<&mut PolicyRecord> {
+        self.policies
+            .iter_mut()
+            .find(|entry| entry.tenant.as_ref() == tenant && entry.project.as_ref() == project)
     }
 }
 
@@ -227,6 +288,18 @@ enum Step {
     Replied(Outcome),
 }
 
+// The tenant and project named by a policy. A policy that does not parse
+// leaves the writer without one, so it never runs.
+fn policy_scope(policy: &[u8]) -> (Arc<str>, Arc<str>) {
+    match serde_json::from_slice::<Object<Policy>>(policy) {
+        Ok(parsed) => (
+            Arc::from(parsed.context.tenant.as_str()),
+            Arc::from(parsed.context.project.as_str()),
+        ),
+        Err(_) => (Arc::from(""), Arc::from("")),
+    }
+}
+
 struct Writer<'a> {
     session: Session<'a>,
     build: u64,
@@ -234,6 +307,8 @@ struct Writer<'a> {
     live: Option<Live>,
     migration: Option<Snapshot>,
     authority: Option<ReviewAuthority<'a>>,
+    tenant: Arc<str>,
+    project: Arc<str>,
     stopped: bool,
 }
 
@@ -247,9 +322,14 @@ impl<'a> Writer<'a> {
         evidence: Option<&Evidence>,
         standing: Standing,
     ) -> Self {
+        let (tenant, project) = policy_scope(policy);
         let verified = matches!(
             (store.snapshot(), evidence),
-            (Some(image), Some(latest)) if image == &latest.0 && image.policy.as_ref() == policy
+            (Some(image), Some(latest))
+                if image == &latest.0
+                    && image
+                        .policy(&tenant, &project)
+                        .is_some_and(|entry| entry.policy.as_ref() == policy)
         );
         // A record that is complete and current is not enough. The driver
         // must also have established the registration of this build and that
@@ -264,7 +344,16 @@ impl<'a> Writer<'a> {
             live: None,
             migration: None,
             authority: None,
+            tenant,
+            project,
         }
+    }
+
+    // The latest attempt of this writer's own tenant and project.
+    fn current_attempt(&self) -> Option<&AttemptRecord> {
+        self.store
+            .snapshot()
+            .and_then(|snapshot| snapshot.latest_own(&self.tenant, &self.project))
     }
 
     // An upgrade or an uninstall first stops this instance. When it is
@@ -326,14 +415,15 @@ impl<'a> Writer<'a> {
     }
 
     fn status(&self, register: &Register) -> Status {
-        self.status_of(register, self.store.attempt())
+        self.status_of(register, self.current_attempt())
     }
 
+    // A view shows only the attempts of this writer's tenant and project.
     fn status_at(&self, register: &Register, delivery: &Delivery) -> Status {
         let record = self
             .store
             .snapshot()
-            .and_then(|snapshot| snapshot.at(delivery));
+            .and_then(|snapshot| snapshot.view(delivery, &self.tenant, &self.project));
         self.status_of(register, record)
     }
 
@@ -345,7 +435,11 @@ impl<'a> Writer<'a> {
             None => Status::Available,
             Some(record) => match record.result {
                 Some(result) => Status::Known(result),
-                None if self.live.is_some() && self.store.attempt() == Some(record) => {
+                None if self.live.is_some()
+                    && self
+                        .current_attempt()
+                        .is_some_and(|own| own.key == record.key) =>
+                {
                     Status::Active
                 }
                 None => Status::Unknown,
@@ -353,12 +447,18 @@ impl<'a> Writer<'a> {
         }
     }
 
+    // Another tenant's or project's unresolved reservation at the same
+    // location blocks this proposal with the same refusal as any other
+    // ineligible request. This writer's view stays empty.
     fn available(&self, register: &Register, delivery: &Delivery) -> bool {
         self.live.is_none()
             && matches!(
                 self.status_at(register, delivery),
                 Status::Available | Status::Known(_)
             )
+            && !self.store.snapshot().is_some_and(|snapshot| {
+                snapshot.held_by_other(delivery, &self.tenant, &self.project)
+            })
     }
 
     fn approve(
@@ -477,14 +577,17 @@ impl<'a> Writer<'a> {
         if self.status(register) != Status::Active {
             return false;
         }
-        let (Some(live), Some(record)) = (&mut self.live, self.store.attempt()) else {
+        let Some(key) = self.current_attempt().map(|record| record.key.clone()) else {
+            return false;
+        };
+        let Some(live) = &mut self.live else {
             return false;
         };
         if !matches!(live.step, Step::Consumed) {
             return false;
         }
-        let sample = source(&record.key.delivery.source);
-        if sample.source != record.key.delivery.source {
+        let sample = source(&key.delivery.source);
+        if sample.source != key.delivery.source {
             self.live = None;
             return false;
         }
@@ -496,6 +599,7 @@ impl<'a> Writer<'a> {
         if self.status(register) != Status::Active {
             return None;
         }
+        let key = self.current_attempt()?.key.clone();
         let live = self.live.as_mut()?;
         let sample = match std::mem::replace(&mut live.step, Step::Sent) {
             Step::Loaded(sample) => sample,
@@ -504,19 +608,15 @@ impl<'a> Writer<'a> {
                 return None;
             }
         };
-        Some(Packet {
-            key: self.store.attempt()?.key.clone(),
-            sample,
-        })
+        Some(Packet { key, sample })
     }
 
     fn accept(&mut self, reply: Reply) -> bool {
+        let current = self.current_attempt().map(|record| record.key.clone());
         let Some(live) = &mut self.live else {
             return false;
         };
-        if !matches!(live.step, Step::Sent)
-            || self.store.attempt().map(|r| &r.key) != Some(&reply.key)
-        {
+        if !matches!(live.step, Step::Sent) || current.as_ref() != Some(&reply.key) {
             return false;
         }
         live.step = Step::Replied(reply.outcome);
@@ -538,7 +638,7 @@ impl<'a> Writer<'a> {
         let Some(mut resolved) = self.store.next() else {
             return false;
         };
-        let Some(record) = resolved.attempts.last_mut() else {
+        let Some(record) = resolved.latest_own_mut(&self.tenant, &self.project) else {
             return false;
         };
         if !self.session.report(attempt, Some(*result)) {
@@ -575,8 +675,8 @@ impl<'a> Writer<'a> {
                 .is_ok_and(|state| matches!(state.phase, Phase::Idle | Phase::Resolved(..)))
             || !identifier(reviewer)
             || authority.reviewer != reviewer
-            || authority.tenant != delivery.source.tenant
-            || authority.project != delivery.source.project
+            || authority.tenant != self.tenant.as_ref()
+            || authority.project != self.project.as_ref()
             || &finding.target != selected
             || &ended.0 != selected
         {
@@ -587,10 +687,11 @@ impl<'a> Writer<'a> {
         };
         // Resolve exactly one outstanding reservation. The latest attempt
         // overall may be a completed write for a different destination.
-        let mut unresolved = next
-            .attempts
-            .iter_mut()
-            .filter(|r| r.result.is_none() && r.key.delivery.overlaps_location(delivery));
+        let mut unresolved = next.attempts.iter_mut().filter(|r| {
+            r.result.is_none()
+                && r.key.delivery.overlaps_location(delivery)
+                && own(r, &self.tenant, &self.project)
+        });
         let Some(record) = unresolved.next() else {
             return false;
         };
@@ -610,17 +711,31 @@ impl<'a> Writer<'a> {
         if self.status(register) == Status::Stopped || self.live.is_some() {
             return false;
         }
+        // A policy names the tenant and project it governs. Only that scope
+        // may replace its own entry, and only while it has no unresolved
+        // attempt. Another tenant's attempts and policies do not block it.
+        let (tenant, project) = policy_scope(policy);
+        if tenant.as_ref() != self.tenant.as_ref() || project.as_ref() != self.project.as_ref() {
+            return false;
+        }
         let Some(mut next) = self.store.next() else {
             return false;
         };
-        if next.attempts.iter().any(|r| r.result.is_none()) {
+        if next
+            .attempts
+            .iter()
+            .any(|r| r.result.is_none() && own(r, &self.tenant, &self.project))
+        {
             return false;
         }
-        let Some(generation) = next.policy_generation.checked_add(1) else {
+        let Some(entry) = next.policy_mut(&self.tenant, &self.project) else {
             return false;
         };
-        next.policy_generation = generation;
-        next.policy = Arc::from(policy);
+        let Some(generation) = entry.generation.checked_add(1) else {
+            return false;
+        };
+        entry.generation = generation;
+        entry.policy = Arc::from(policy);
         if !self.commit_change(register, &next) {
             return false;
         }

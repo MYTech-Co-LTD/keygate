@@ -92,8 +92,7 @@ fn check_migrated(pending: &Snapshot, before: &Store) {
     assert_eq!(pending.format, UPGRADED);
     assert_eq!(pending.commit_id, previous.commit_id + 1);
     assert_eq!(pending.installation, previous.installation);
-    assert_eq!(pending.policy_generation, previous.policy_generation);
-    assert!(pending.policy == previous.policy);
+    assert!(pending.policies == previous.policies);
     assert!(pending.attempts == previous.attempts);
     assert_eq!(pending.attempts.len(), 1);
     assert_eq!(pending.attempts[0].result, None);
@@ -429,8 +428,7 @@ fn t34_uninstall_with_an_unknown_attempt_preserves_records_and_sends_nothing() {
         installation: INSTALLATION + 1,
         commit_id: 0,
         format: FORMAT,
-        policy_generation: 1,
-        policy: Arc::from(policy.as_slice()),
+        policies: vec![policy_entry(policy.as_slice(), 1)],
         attempts: Vec::new(),
     };
     run.writer.store = Store::Present(fresh.clone());

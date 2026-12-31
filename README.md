@@ -71,7 +71,9 @@ The [two handoff tests](docs/testing-handbook.md#invalidation-and-verified-resto
 
 The [sample replay and step order tests](docs/testing-handbook.md#sample-replay-and-step-order) give the command line its acceptance record and ask whether a confirmation can advance the wrong step. The four offline samples return one fixed line each. An early, repeated or late step never advances a write.
 
-Eighteen scenarios run in memory and one replays the command line. Real storage, reboot behavior, reviewer identity, registration and sources of evidence remain unverified.
+The [two tenant tests](docs/testing-handbook.md#renamed-requests-and-another-tenant) add another tenant to the same record. An instance sees only the records of its own tenant and project. Another tenant's unresolved reservation blocks a proposal at that location with the same refusal as any other ineligible request. Renaming the request or changing project or tenant never clears a reservation.
+
+Twenty scenarios run in memory and one replays the command line. Real storage, reboot behavior, reviewer identity, registration and sources of evidence remain unverified.
 
 ## Run the macOS isolation experiment
 
@@ -86,7 +88,7 @@ Two restricted test processes exchange a proposal and a single reply. Only the e
 ## Roadmap
 
 1. **Current** — Offline policy preview, test-only approval and recovery models, and a synthetic macOS isolation experiment.
-2. **Next** — Evaluate the remaining 19 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery during upgrades.
+2. **Next** — Evaluate the remaining 17 [personal Mac executor criteria](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md), including operator identity, isolation across tenants and recovery during upgrades.
 3. **Later** — Test delivery to a disposable GitHub destination, then consider narrow MCP tools, site-specific browser adapters and customer-controlled team executors.
 
 See the [project milestones](https://github.com/MYTech-Co-LTD/keygate/milestones) and [design](docs/superpowers/specs/2026-12-30-keygate-design.md) for the evidence required at each step.
