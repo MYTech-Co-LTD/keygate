@@ -1,5 +1,7 @@
 //! M4 models one active operation. Unknown reservations at other destinations
-//! survive in the same synthetic, independently confirmed snapshot.
+//! survive in the same synthetic, independently confirmed snapshot. An
+//! instance runs only after the driver verifies the registration, the end of
+//! earlier instances and the current record. A stopped instance never resumes.
 
 use super::{Approval, Attempt, Outcome, Phase, Session};
 use crate::model::{Delivery, Object, Source, identifier};
@@ -25,10 +27,12 @@ struct AttemptRecord {
 
 // Every durable change advances the commit number. Only consumption
 // advances the destination sequence. Policy edits have their own generation.
+// An upgrade advances the record format once and keeps everything else.
 #[derive(Clone, Eq, PartialEq)]
 struct Snapshot {
     installation: u64,
     commit_id: u64,
+    format: u64,
     policy_generation: u64,
     policy: Arc<[u8]>,
     attempts: Vec<AttemptRecord>,
@@ -187,6 +191,17 @@ enum ReviewMaterial<'a> {
 
 struct WritesEnded(ReviewTarget);
 
+// What the driver has independently established about the installation
+// when an instance starts. An upgrade or an uninstall can leave either
+// part unverified. No real registration or account check is modeled.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Standing {
+    // The service registration of this build is in force.
+    registered: bool,
+    // No earlier instance of the installation can still send.
+    retired: bool,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum Status {
     Available,
@@ -214,8 +229,10 @@ enum Step {
 
 struct Writer<'a> {
     session: Session<'a>,
+    build: u64,
     store: Store,
     live: Option<Live>,
+    migration: Option<Snapshot>,
     authority: Option<ReviewAuthority<'a>>,
     stopped: bool,
 }
@@ -224,21 +241,88 @@ impl<'a> Writer<'a> {
     fn restore(
         policy: &'a [u8],
         reviewer: &'a str,
+        build: u64,
         store: Store,
         register: &Register,
         evidence: Option<&Evidence>,
+        standing: Standing,
     ) -> Self {
         let verified = matches!(
             (store.snapshot(), evidence),
             (Some(image), Some(latest)) if image == &latest.0 && image.policy.as_ref() == policy
         );
+        // A record that is complete and current is not enough. The driver
+        // must also have established the registration of this build and that
+        // no earlier instance can still send. Neither can be read from the
+        // restored pair. An instance that starts without either never runs.
+        let admitted = register.current(&store) && standing.registered && standing.retired;
         Self {
-            stopped: !verified || !register.current(&store),
+            stopped: !verified || !admitted,
             store,
+            build,
             session: Session::new(policy, reviewer),
             live: None,
+            migration: None,
             authority: None,
         }
+    }
+
+    // An upgrade or an uninstall first stops this instance. When it is
+    // unclear whether that happened, the driver stops it as well. Either
+    // way the instance drops any live step, loaded sample, unsaved reply and
+    // marked change. Its unused grant can no longer be used, and it never
+    // resumes. A later instance must verify the records and that this one
+    // can no longer send.
+    fn freeze(&mut self) {
+        self.stopped = true;
+        self.live = None;
+        self.migration = None;
+    }
+
+    // Only the upgraded build itself migrates, one format at a time. The
+    // complete record changes through the usual registered change, so an
+    // interrupted migration leaves the same unfinished states as any other.
+    fn begin_migration(&mut self, register: &mut Register) -> bool {
+        if self.stopped
+            || self.live.is_some()
+            || self.migration.is_some()
+            || !register.current(&self.store)
+        {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        if next.format.checked_add(1) != Some(self.build) {
+            return false;
+        }
+        next.format = self.build;
+        register.begin(&self.store, &next);
+        self.migration = Some(next);
+        true
+    }
+
+    // The instance that began the migration may land it. A later instance
+    // finds an unfinished entry and stays stopped, as in T27 and T28.
+    fn commit_migration(&mut self, register: &Register) -> bool {
+        let Some(next) = self.migration.clone() else {
+            return false;
+        };
+        if !register.commit(&mut self.store, &next) {
+            return false;
+        }
+        self.migration = None;
+        true
+    }
+
+    // A build never operates a record in another format.
+    fn halted(&self, register: &Register) -> bool {
+        self.stopped
+            || !register.current(&self.store)
+            || !self
+                .store
+                .snapshot()
+                .is_some_and(|image| image.format == self.build)
     }
 
     fn status(&self, register: &Register) -> Status {
@@ -254,7 +338,7 @@ impl<'a> Writer<'a> {
     }
 
     fn status_of(&self, register: &Register, record: Option<&AttemptRecord>) -> Status {
-        if self.stopped || !register.current(&self.store) {
+        if self.halted(register) {
             return Status::Stopped;
         }
         match record {

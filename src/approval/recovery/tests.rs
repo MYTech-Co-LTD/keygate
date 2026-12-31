@@ -7,6 +7,15 @@ const REPOSITORY: &[u8] = include_bytes!("../../../examples/repository.json");
 const REVIEWER: &str = "operator";
 const CALLER: &str = "build-helper";
 const INSTALLATION: u64 = 1;
+const FORMAT: u64 = 1;
+
+// A started instance has verified its registration, that no earlier
+// instance can send and that its records are current. A test varies
+// exactly one observation at a time.
+const VERIFIED: Standing = Standing {
+    registered: true,
+    retired: true,
+};
 
 // Derive the grant from the trusted policy fixture, never from a proposal.
 fn review_policy(scopes: &[&str]) -> Vec<u8> {
@@ -56,6 +65,8 @@ struct Driver<'a> {
     request: &'a [u8],
     scope: &'static str,
     writer: Writer<'a>,
+    build: u64,
+    standing: Standing,
     register: Register,
     evidence: Option<Evidence>,
     events: Vec<Event>,
@@ -71,6 +82,7 @@ impl<'a> Driver<'a> {
         let initial = Snapshot {
             installation: INSTALLATION,
             commit_id: 0,
+            format: FORMAT,
             policy_generation: 1,
             policy: Arc::from(policy),
             attempts: Vec::new(),
@@ -84,10 +96,14 @@ impl<'a> Driver<'a> {
             writer: Writer::restore(
                 policy,
                 REVIEWER,
+                FORMAT,
                 Store::Present(initial),
                 &register,
                 evidence.as_ref(),
+                VERIFIED,
             ),
+            build: FORMAT,
+            standing: VERIFIED,
             register,
             evidence,
             events: Vec::new(),
@@ -102,14 +118,22 @@ impl<'a> Driver<'a> {
         Self::new(POLICY, ENVIRONMENT, "environment")
     }
 
-    fn restart(&mut self) {
-        self.writer = Writer::restore(
+    // Start another instance of the chosen build on the current records.
+    // Only the driver's observations tell it what may be assumed.
+    fn instance(&self) -> Writer<'a> {
+        Writer::restore(
             self.policy,
             REVIEWER,
+            self.build,
             self.writer.store.clone(),
             &self.register,
             self.evidence.as_ref(),
-        );
+            self.standing,
+        )
+    }
+
+    fn restart(&mut self) {
+        self.writer = self.instance();
     }
 
     fn review(&mut self) -> Option<Arc<Approval>> {
@@ -472,9 +496,11 @@ fn t26_only_confirmed_results_survive_and_neither_rearms_the_grant() {
         let outdated = Writer::restore(
             run.policy,
             REVIEWER,
+            FORMAT,
             stale,
             &run.register,
             run.evidence.as_ref(),
+            VERIFIED,
         );
         assert_eq!(outdated.status(&run.register), Status::Stopped);
         assert!(
@@ -792,4 +818,5 @@ fn t30_matching_copies_without_independent_evidence_stop_both_histories() {
     rolled.expect_recovery_stop(&extra, &both);
 }
 
+mod lifecycle;
 mod reconciliation;

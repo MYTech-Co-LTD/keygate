@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback and independent review |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades and reinstall |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records) and two [reconciliation cases](#independent-reconciliation) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all thirteen cases on Ubuntu and macOS. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) and two [lifecycle cases](#upgrades-uninstall-and-reinstall) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all fifteen cases on Ubuntu and macOS. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -165,7 +165,22 @@ The [test driver](../src/approval/recovery/tests/reconciliation.rs) keeps the re
 
 In T32, the first handoff produces a confirmed non-write at the receiver, but its reply never reaches the original session. The next handoff uses sequence 1 at the other scope or sequence 2 at the same scope. After a repository write completes, the driver can still resolve the earlier staging reservation without changing the repository result.
 
-All thirteen cases assume one writer. The driver supplies synthetic authority and evidence. No OS service, persistent storage, real reviewer or provider participates. The other 25 criteria remain open.
+## Upgrades, uninstall and reinstall
+
+```sh
+cargo test --locked --lib approval::recovery::tests::lifecycle::
+```
+
+The [test driver](../src/approval/recovery/tests/lifecycle.rs) starts, stops and replaces instances of one installation. Each instance receives two observations from the driver when it starts: the registration of its build is in force, and no earlier instance can still send. An instance that starts without either never runs. A record also carries a format. Only an upgraded build migrates it, one format at a time, through the same register as any other change.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T33 | Stop one instance that holds material, then start another without proof that the first can no longer send. Stop another while it has a marked consumption or migration and its registration is lost. Separately fail re-registration and interrupt a migration before it is marked, before it lands and before it is confirmed. Deliver a late receipt. | Each instance refuses both scopes across two restarts and cannot land a marked change. A stopped instance never resumes, whatever the driver establishes later. Once the driver verifies the registration, the end of the earlier instance and the latest record, the unknown destinations stay reserved and another destination needs a fresh approval. Rolling both records back keeps the writer stopped. |
+| T34 | Stop the instance after a receiver write whose reply is lost, then withdraw its registration. Repeat with an instance that has not stopped and still holds the sample it read, or waits for a reply. Reinstall as a new installation, then with the preserved history. | No instance can read, hand off, accept a reply or resume. The pending record, its register entry and the evidence stay equal throughout. The new installation is refused with and without the earlier evidence. The preserved history leaves the destination unknown and reserved, with no further read or handoff. |
+
+In T33 the migration changes only the format and the commit number. A late receipt completes the register but supplies no evidence. Only then does the driver provide the observation of the landed record. The old build cannot operate the migrated record, and a build may not skip a format. Both reserved destinations survive one migration. No step in these cases asks for the status of a stopped instance before it tries to write. T34 ends with a control. After the same uninstall and a verified reinstall, an installation without an unknown attempt is available again. Its earlier grant stays unusable.
+
+All fifteen cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 23 criteria remain open.
 
 ## GitHub Actions
 

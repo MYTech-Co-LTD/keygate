@@ -65,7 +65,9 @@ cargo test --locked --lib approval::recovery::
 
 [两项复核测试](docs/testing-handbook.md#independent-reconciliation)检查何时可以解除目标占用。仅凭同名记录、时间戳或新批准，目标仍然锁定。复核人须持有当前权限，能核实原尝试的结果，并证明相关写入均已结束。旧回复不能替新的尝试结案。
 
-13 项测试都在内存中运行，未验证真实存储、重启、复核人身份或取证机制。
+[两项升级与重装测试](docs/testing-handbook.md#upgrades-uninstall-and-reinstall)检查升级或重装前必须证明什么。驱动确认注册有效、此前实例不能再发送、记录最新之前，新实例不会运行。已停止的实例不能恢复，之后的注册也无法让旧材料续发。迁移中断，或重装时缺少原有历史，执行器保持停写，未决目标仍被占用。
+
+15 项测试都在内存中运行，未验证真实存储、重启、复核人身份、注册状态或取证机制。
 
 ## 运行 macOS 隔离实验
 
@@ -80,7 +82,7 @@ cargo test --locked --lib approval::recovery::
 ## 路线图
 
 1. **当前** — 离线预览 GitHub Actions Secret 的投递规则，在测试中验证一次性审批、中断恢复和 macOS 进程隔离。
-2. **下一步** — 逐项验证[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)剩余的 25 项条件，包括审批人身份、跨租户隔离和升级中断后的恢复。
+2. **下一步** — 逐项验证[个人 Mac 执行器设计](docs/superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md)剩余的 23 项条件，包括审批人身份、跨租户隔离和升级中断后的恢复。
 3. **后续** — 用专用测试仓库验证真实投递，再推进受限 MCP 工具、指定网站的浏览器适配器和企业自托管执行器。
 
 各阶段的验收条件见[项目里程碑](https://github.com/MYTech-Co-LTD/keygate/milestones)和[架构设计](docs/superpowers/specs/2026-12-30-keygate-design.md)。

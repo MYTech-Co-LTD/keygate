@@ -345,9 +345,11 @@ fn t32_old_events_cannot_change_another_target_or_its_successor() {
             let mut restarted = Writer::restore(
                 &policy,
                 REVIEWER,
+                FORMAT,
                 saved.clone(),
                 &registered,
                 run.evidence.as_ref(),
+                VERIFIED,
             );
             let mut copy = registered.clone();
             restarted.authority = Some(AUDITOR);
