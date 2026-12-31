@@ -1,0 +1,23 @@
+stack: rust-cli
+topology: single
+runner: ubuntu-24.04
+deploy:
+  strategy: none
+layers:
+  - name: unit
+    cmd: cargo test --locked --lib
+    needsApp: false
+  - name: integration
+    cmd: cargo test --locked --test preview
+    needsApp: false
+  - name: offline
+    runner: macos-15-intel
+    cmd: >-
+      bash scripts/test-offline-macos.sh &&
+      /usr/bin/python3 -I tests/macos/test_driver.py &&
+      /usr/bin/python3 -I tests/macos/run.py --separate-users
+    needsApp: false
+staticGate:
+  - cmd: /usr/bin/python3 scripts/render_test_gate.py --check
+  - cmd: cargo fmt --all -- --check
+  - cmd: cargo clippy --locked --all-targets -- -D warnings

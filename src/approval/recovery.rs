@@ -1,0 +1,553 @@
+//! M4 models one active operation. Unknown reservations at other destinations
+//! survive in the same synthetic, independently confirmed snapshot.
+
+use super::{Approval, Attempt, Outcome, Phase, Session};
+use crate::model::{Delivery, Object, Source, identifier};
+use std::sync::Arc;
+
+// Only the attempt travels to the simulated receiver. The policy and
+// installation metadata stay in the recovery fixtures.
+#[derive(Clone, Eq, PartialEq)]
+struct AttemptKey {
+    operation_id: u64,
+    attempt_id: u64,
+    sequence: u64,
+    delivery: Arc<Object<Delivery>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct AttemptRecord {
+    key: AttemptKey,
+    caller: Arc<str>,
+    approver: Arc<str>,
+    result: Option<Outcome>,
+}
+
+// Every durable change advances the commit number. Only consumption
+// advances the destination sequence. Policy edits have their own generation.
+#[derive(Clone, Eq, PartialEq)]
+struct Snapshot {
+    installation: u64,
+    commit_id: u64,
+    policy_generation: u64,
+    policy: Arc<[u8]>,
+    attempts: Vec<AttemptRecord>,
+}
+
+impl Snapshot {
+    fn at(&self, delivery: &Delivery) -> Option<&AttemptRecord> {
+        // A known result for an overlapping path must never hide an
+        // unresolved reservation for the same repository number.
+        let mut matching = self
+            .attempts
+            .iter()
+            .rev()
+            .filter(|record| record.key.delivery.overlaps_location(delivery));
+        let latest = matching.next()?;
+        if latest.result.is_none() {
+            return Some(latest);
+        }
+        matching
+            .find(|record| record.result.is_none())
+            .or(Some(latest))
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum Store {
+    Missing,
+    Unreadable,
+    Present(Snapshot),
+}
+
+impl Store {
+    fn snapshot(&self) -> Option<&Snapshot> {
+        match self {
+            Self::Present(snapshot) => Some(snapshot),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
+
+    fn attempt(&self) -> Option<&AttemptRecord> {
+        self.snapshot()?.attempts.last()
+    }
+
+    fn next(&self) -> Option<Snapshot> {
+        let mut next = self.snapshot()?.clone();
+        next.commit_id = next.commit_id.checked_add(1)?;
+        Some(next)
+    }
+}
+
+// The driver can withhold this observation of a confirmed commit. It is
+// outside the pair being restored. No real proof mechanism is modeled.
+#[derive(Clone, Eq, PartialEq)]
+struct Evidence(Snapshot);
+
+// The driver keeps this separately from the writer's simulated storage.
+// Compare immutable synthetic snapshots by value.
+#[derive(Clone, Eq, PartialEq)]
+enum Register {
+    Confirmed(Snapshot),
+    Registering(Snapshot),
+    Pending(Snapshot),
+}
+
+impl Register {
+    fn current(&self, saved: &Store) -> bool {
+        matches!(self, Self::Confirmed(previous) if saved.snapshot() == Some(previous))
+    }
+
+    fn begin(&mut self, saved: &Store, next: &Snapshot) {
+        assert!(self.current(saved));
+        *self = Self::Registering(next.clone());
+    }
+
+    // The register must finish marking the change in progress before the
+    // writer may replace its local record. Neither state permits delivery.
+    fn mark(&mut self) -> bool {
+        let Self::Registering(change) = self else {
+            return false;
+        };
+        *self = Self::Pending(change.clone());
+        true
+    }
+
+    fn commit(&self, saved: &mut Store, next: &Snapshot) -> bool {
+        let Some(previous) = saved.snapshot() else {
+            return false;
+        };
+        if !matches!(self, Self::Pending(change) if change == next)
+            || previous.installation != next.installation
+            || previous.commit_id.checked_add(1) != Some(next.commit_id)
+        {
+            return false;
+        }
+        *saved = Store::Present(next.clone());
+        true
+    }
+
+    // Only the driver can produce the independent confirmation event.
+    fn confirm(&mut self, saved: &Store, receipt: &Snapshot) -> bool {
+        if !matches!(self, Self::Pending(change) if change == receipt)
+            || saved.snapshot() != Some(receipt)
+        {
+            return false;
+        }
+        *self = Self::Confirmed(receipt.clone());
+        true
+    }
+}
+
+struct Sample {
+    source: Object<Source>,
+    marker: u8,
+}
+
+struct Packet {
+    key: AttemptKey,
+    sample: Sample,
+}
+
+#[derive(Clone)]
+struct Reply {
+    key: AttemptKey,
+    outcome: Outcome,
+}
+
+// Current authority comes from the trusted fixture, separately from the
+// proposal, original approval and receiver reply. A restart clears it.
+#[derive(Clone, Copy)]
+struct ReviewAuthority<'a> {
+    reviewer: &'a str,
+    tenant: &'a str,
+    project: &'a str,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct ReviewTarget {
+    installation: u64,
+    key: AttemptKey,
+}
+
+#[derive(Clone)]
+struct Finding {
+    target: ReviewTarget,
+    outcome: Outcome,
+}
+
+// Only the independent finding can carry a definitive outcome. Weak
+// evidence is represented by its kind, without retaining any input text.
+enum ReviewMaterial<'a> {
+    Name,
+    Timestamp,
+    NewApproval,
+    Independent(&'a Finding),
+}
+
+struct WritesEnded(ReviewTarget);
+
+#[derive(Debug, Eq, PartialEq)]
+enum Status {
+    Available,
+    Active,
+    Unknown,
+    Known(Outcome),
+    Stopped,
+}
+
+// A restart drops the M2 session and every live step, including any sample
+// or unsaved reply. A saved reservation never recreates a dispatch capability.
+struct Live {
+    grant: Arc<Approval>,
+    attempt: Arc<Attempt>,
+    step: Step,
+}
+
+enum Step {
+    Preparing(Snapshot),
+    Consumed,
+    Loaded(Sample),
+    Sent,
+    Replied(Outcome),
+}
+
+struct Writer<'a> {
+    session: Session<'a>,
+    store: Store,
+    live: Option<Live>,
+    authority: Option<ReviewAuthority<'a>>,
+    stopped: bool,
+}
+
+impl<'a> Writer<'a> {
+    fn restore(
+        policy: &'a [u8],
+        reviewer: &'a str,
+        store: Store,
+        register: &Register,
+        evidence: Option<&Evidence>,
+    ) -> Self {
+        let verified = matches!(
+            (store.snapshot(), evidence),
+            (Some(image), Some(latest)) if image == &latest.0 && image.policy.as_ref() == policy
+        );
+        Self {
+            stopped: !verified || !register.current(&store),
+            store,
+            session: Session::new(policy, reviewer),
+            live: None,
+            authority: None,
+        }
+    }
+
+    fn status(&self, register: &Register) -> Status {
+        self.status_of(register, self.store.attempt())
+    }
+
+    fn status_at(&self, register: &Register, delivery: &Delivery) -> Status {
+        let record = self
+            .store
+            .snapshot()
+            .and_then(|snapshot| snapshot.at(delivery));
+        self.status_of(register, record)
+    }
+
+    fn status_of(&self, register: &Register, record: Option<&AttemptRecord>) -> Status {
+        if self.stopped || !register.current(&self.store) {
+            return Status::Stopped;
+        }
+        match record {
+            None => Status::Available,
+            Some(record) => match record.result {
+                Some(result) => Status::Known(result),
+                None if self.live.is_some() && self.store.attempt() == Some(record) => {
+                    Status::Active
+                }
+                None => Status::Unknown,
+            },
+        }
+    }
+
+    fn available(&self, register: &Register, delivery: &Delivery) -> bool {
+        self.live.is_none()
+            && matches!(
+                self.status_at(register, delivery),
+                Status::Available | Status::Known(_)
+            )
+    }
+
+    fn approve(
+        &self,
+        register: &Register,
+        reviewer: &str,
+        request: &[u8],
+        displayed: &Object<Delivery>,
+    ) -> Option<Arc<Approval>> {
+        if !self.available(register, displayed) || request.len() > crate::MAX_REQUEST_BYTES {
+            return None;
+        }
+        // Bind the proposal to the independent reviewer's exact display.
+        // M2 still validates the complete policy and issues the grant.
+        let proposal: Object<Delivery> = serde_json::from_slice(request).ok()?;
+        if &proposal != displayed {
+            return None;
+        }
+        self.session.approve(reviewer, request)
+    }
+
+    fn begin_consumption(
+        &mut self,
+        register: &mut Register,
+        grant: &Arc<Approval>,
+        caller: &str,
+        request: &[u8],
+    ) -> bool {
+        if request.len() > crate::MAX_REQUEST_BYTES {
+            return false;
+        }
+        let Ok(delivery) = serde_json::from_slice::<Object<Delivery>>(request) else {
+            return false;
+        };
+        if !self.available(register, &delivery) {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        let previous = next.at(&delivery).map_or(0, |record| record.key.sequence);
+        let Some(sequence) = previous.checked_add(1) else {
+            return false;
+        };
+        let Some(attempt_id) = next
+            .attempts
+            .last()
+            .map_or(0, |r| r.key.attempt_id)
+            .checked_add(1)
+        else {
+            return false;
+        };
+        // Reuse M2's check of the exact approved caller and bounded input.
+        let Some(attempt) = self.session.begin(grant, caller, request) else {
+            return false;
+        };
+        // The consumption commit identifies the operation in this fixture.
+        // The attempt counter advances once per consumption across locations.
+        next.attempts.push(AttemptRecord {
+            key: AttemptKey {
+                operation_id: next.commit_id,
+                attempt_id,
+                sequence,
+                delivery: Arc::new(delivery),
+            },
+            caller: Arc::from(caller),
+            approver: Arc::from(self.session.reviewer),
+            result: None,
+        });
+        register.begin(&self.store, &next);
+        self.live = Some(Live {
+            grant: Arc::clone(grant),
+            attempt,
+            step: Step::Preparing(next),
+        });
+        true
+    }
+
+    fn commit_consumption(&mut self, register: &Register) -> bool {
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let Step::Preparing(next) = &live.step else {
+            return false;
+        };
+        if !register.commit(&mut self.store, next) {
+            return false;
+        }
+        live.step = Step::Consumed;
+        true
+    }
+
+    fn revoke(&mut self, reviewer: &str, grant: &Arc<Approval>) -> bool {
+        let Some(live) = &self.live else {
+            return self.session.revoke(reviewer, grant);
+        };
+        if reviewer != self.session.reviewer
+            || !Arc::ptr_eq(grant, &live.grant)
+            || !matches!(
+                live.step,
+                Step::Preparing(_) | Step::Consumed | Step::Loaded(_)
+            )
+        {
+            return false;
+        }
+        // Cancellation can prevent a handoff, never undo consumption.
+        self.live = None;
+        true
+    }
+
+    fn read(
+        &mut self,
+        register: &Register,
+        source: impl FnOnce(&Object<Source>) -> Sample,
+    ) -> bool {
+        if self.status(register) != Status::Active {
+            return false;
+        }
+        let (Some(live), Some(record)) = (&mut self.live, self.store.attempt()) else {
+            return false;
+        };
+        if !matches!(live.step, Step::Consumed) {
+            return false;
+        }
+        let sample = source(&record.key.delivery.source);
+        if sample.source != record.key.delivery.source {
+            self.live = None;
+            return false;
+        }
+        live.step = Step::Loaded(sample);
+        true
+    }
+
+    fn handoff(&mut self, register: &Register) -> Option<Packet> {
+        if self.status(register) != Status::Active {
+            return None;
+        }
+        let live = self.live.as_mut()?;
+        let sample = match std::mem::replace(&mut live.step, Step::Sent) {
+            Step::Loaded(sample) => sample,
+            previous => {
+                live.step = previous;
+                return None;
+            }
+        };
+        Some(Packet {
+            key: self.store.attempt()?.key.clone(),
+            sample,
+        })
+    }
+
+    fn accept(&mut self, reply: Reply) -> bool {
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        if !matches!(live.step, Step::Sent)
+            || self.store.attempt().map(|r| &r.key) != Some(&reply.key)
+        {
+            return false;
+        }
+        live.step = Step::Replied(reply.outcome);
+        true
+    }
+
+    fn save(&mut self, register: &mut Register) -> bool {
+        if self.status(register) != Status::Active {
+            return false;
+        }
+        let Some(Live {
+            attempt,
+            step: Step::Replied(result),
+            ..
+        }) = &self.live
+        else {
+            return false;
+        };
+        let Some(mut resolved) = self.store.next() else {
+            return false;
+        };
+        let Some(record) = resolved.attempts.last_mut() else {
+            return false;
+        };
+        if !self.session.report(attempt, Some(*result)) {
+            return false;
+        }
+        record.result = Some(*result);
+        if !self.commit_change(register, &resolved) {
+            return false;
+        }
+        self.live = None;
+        true
+    }
+
+    fn reconcile(
+        &mut self,
+        register: &mut Register,
+        reviewer: &str,
+        selected: &ReviewTarget,
+        material: ReviewMaterial<'_>,
+        ended: Option<&WritesEnded>,
+    ) -> bool {
+        let (Some(authority), ReviewMaterial::Independent(finding), Some(ended)) =
+            (self.authority, material, ended)
+        else {
+            return false;
+        };
+        let delivery = &selected.key.delivery;
+        if self.live.is_some()
+            || self.status_at(register, delivery) != Status::Unknown
+            || !self
+                .session
+                .state
+                .lock()
+                .is_ok_and(|state| matches!(state.phase, Phase::Idle | Phase::Resolved(..)))
+            || !identifier(reviewer)
+            || authority.reviewer != reviewer
+            || authority.tenant != delivery.source.tenant
+            || authority.project != delivery.source.project
+            || &finding.target != selected
+            || &ended.0 != selected
+        {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        // Resolve exactly one outstanding reservation. The latest attempt
+        // overall may be a completed write for a different destination.
+        let mut unresolved = next
+            .attempts
+            .iter_mut()
+            .filter(|r| r.result.is_none() && r.key.delivery.overlaps_location(delivery));
+        let Some(record) = unresolved.next() else {
+            return false;
+        };
+        if unresolved.next().is_some()
+            || next.installation != selected.installation
+            || record.key != selected.key
+            || record.caller.as_ref() == reviewer
+            || record.approver.as_ref() == reviewer
+        {
+            return false;
+        }
+        record.result = Some(finding.outcome);
+        self.commit_change(register, &next)
+    }
+
+    fn replace_policy(&mut self, register: &mut Register, policy: &'a [u8]) -> bool {
+        if self.status(register) == Status::Stopped || self.live.is_some() {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        if next.attempts.iter().any(|r| r.result.is_none()) {
+            return false;
+        }
+        let Some(generation) = next.policy_generation.checked_add(1) else {
+            return false;
+        };
+        next.policy_generation = generation;
+        next.policy = Arc::from(policy);
+        if !self.commit_change(register, &next) {
+            return false;
+        }
+        self.session.replace_policy(policy);
+        true
+    }
+
+    fn commit_change(&mut self, register: &mut Register, next: &Snapshot) -> bool {
+        register.begin(&self.store, next);
+        register.mark() && register.commit(&mut self.store, next)
+    }
+}
+
+mod tests;
