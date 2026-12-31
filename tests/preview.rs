@@ -38,24 +38,26 @@ fn check(output: Output, code: i32, expected: &[u8]) {
     assert!(output.stderr.is_empty());
 }
 
+// T01. Each sample class returns one fixed line that carries the preview
+// marker and nothing from the input. The error stream stays empty. Nothing is
+// sent: the offline job runs this test with networking denied.
 #[test]
-fn command_reports_all_results_as_fixed_json_and_exit_codes() {
-    check(
-        run(ARGS, ENV),
-        2,
-        b"{\"mode\":\"preview\",\"decision\":\"review\"}\n",
-    );
-    check(
-        run(ARGS, OTHER),
-        3,
-        b"{\"mode\":\"preview\",\"decision\":\"deny\"}\n",
-    );
-    check(
-        run(ARGS, REPO),
-        0,
-        b"{\"mode\":\"preview\",\"decision\":\"match\"}\n",
-    );
-    check(run(ARGS, b"{}"), 4, INVALID);
+fn t01_offline_samples_return_fixed_json_and_documented_exit_codes() {
+    for (input, code, decision) in [
+        (REPO, 0, "match"),
+        (ENV, 2, "review"),
+        (OTHER, 3, "deny"),
+        (b"{}".as_slice(), 4, "invalid"),
+    ] {
+        let output = run(ARGS, input);
+        assert_eq!(output.status.code(), Some(code));
+        let line = format!("{{\"mode\":\"preview\",\"decision\":\"{decision}\"}}\n");
+        assert!(
+            output.stdout == line.as_bytes(),
+            "unexpected bytes on stdout"
+        );
+        assert!(output.stderr.is_empty());
+    }
 }
 
 #[test]

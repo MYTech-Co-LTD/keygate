@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades, reinstall, invalidation and verified restore |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback, independent review, upgrades, reinstall, invalidation, verified restore and step order |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) , two [lifecycle cases](#upgrades-uninstall-and-reinstall) and two [handoff cases](#invalidation-and-verified-restore) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all seventeen cases on Ubuntu and macOS. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records), two [reconciliation cases](#independent-reconciliation) , two [lifecycle cases](#upgrades-uninstall-and-reinstall) and two [handoff cases](#invalidation-and-verified-restore) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run eighteen cases on Ubuntu and macOS. [T01](#sample-replay-and-step-order) runs with the CLI process tests. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -195,7 +195,23 @@ The [test driver](../src/approval/recovery/tests/handoff.rs) uses the model of t
 
 In T37 the earlier permits are the two already consumed and the one approved just before the last interruption. Each is tried while a new approval is pending, so a permit cannot spend that approval in its place. In each stopped state a proposal, a read and a handoff are tried at both destinations. After the new write, the two earlier records are compared with the records from before it. T35 remains open. The model has no output, log, audit or crash-report surface that could carry a marker.
 
-All seventeen cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 21 criteria remain open.
+## Sample replay and step order
+
+```sh
+cargo test --locked --test preview t01
+cargo test --locked --lib approval::recovery::tests::steps::
+```
+
+T01 lives with the [CLI process tests](../tests/preview.rs). It starts the real program for each of the four sample classes and compares both output streams byte for byte. T16 uses the [test driver](../src/approval/recovery/tests/steps.rs) and the model of the earlier cases without adding to it.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T01 | Run the repository, environment and denied samples, then an empty object. | One fixed JSON line with the preview marker, an empty error stream, no input echoed, and exit codes 0, 2, 3 and 4 in that order. |
+| T16 | Approve and register a consumption. At every later stage of the write, try each step that could advance it: land, confirm a receipt, read, hand off, accept a reply and save. After each consumption is marked but not landed, offer a reply that names the pending attempt. Before each handoff, offer a reply that names the current attempt. Then start a second write at the same destination. While its consumption and its result await confirmation, offer a reply made for the pending version and the receipt from before, as well as the earlier ones. | No step advances early, again or late. No record, observation, held step or driver note changes. Each write hands off exactly once and saves the result of its own reply. The case tries 77 refused steps and asserts the count. |
+
+The program contains no networking code and depends only on the JSON parser. The network-restricted job described under [Test the network restriction on macOS](#test-the-network-restriction-on-macos) runs T01 with networking denied and confirms the restriction first. That job cannot show that no connection was attempted, and it takes no count of sends. The command-line tests must also refuse four deliberate changes to the program: a request printed to the error stream, a wrong exit code, a dropped preview marker and a second line. Two more changes to the model cover the reply before the handoff and a receipt accepted without regard to its content.
+
+All eighteen in-memory cases assume one active operation. The driver supplies synthetic authority, evidence and observations of registration and retirement. No OS service, installer, persistent storage, real reviewer or provider participates. The other 19 criteria remain open.
 
 ## GitHub Actions
 
