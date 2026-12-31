@@ -1,0 +1,70 @@
+name: contribution
+'on':
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+permissions:
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: contribution-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discipline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Read the event as data. Never check out or run the contributor's code here.
+      - name: Check titles, linked issues and generated files
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              pr = json.load(event)["pull_request"]
+
+          def get(path):
+              url = f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
+              return json.loads(subprocess.check_output(["gh", "api", url]))
+
+          def items(kind, expected):
+              rows = []
+              for page in range(1, (expected + 99) // 100 + 1):
+                  rows.extend(get(f"pulls/{pr['number']}/{kind}?per_page=100&page={page}"))
+              if len(rows) != expected:
+                  raise SystemExit("Incomplete pull request data. Refresh or split the change.")
+              return rows
+
+          def category(subject):
+              match = re.fullmatch(
+                  r"(feat|fix|docs|refactor|perf|test|chore|build|ci|style)\([\w./-]+\): \S.*",
+                  subject,
+              )
+              if not match:
+                  raise SystemExit("Use type(scope): summary for the PR title and commits.")
+              return match[1]
+
+          kinds = {category(pr["title"])}
+          for row in items("commits", pr["commits"]):
+              kinds.add(category(row["commit"]["message"].partition("\n")[0]))
+          for row in items("files", pr["changed_files"]):
+              if "CHANGELOG.md" in (row["filename"], row.get("previous_filename")):
+                  raise SystemExit("The changelog is generated during release.")
+
+          labels = {label["name"] for label in pr["labels"]}
+          if kinds & {"feat", "fix"} and "skip-issue" not in labels:
+              numbers = re.findall(r"(?i)\b(?:closes|fixes|resolves)\s+#([1-9][0-9]*)\b", pr["body"] or "")
+              if not numbers:
+                  raise SystemExit("Link an open issue using GitHub closing syntax.")
+              for number in set(numbers):
+                  issue = get(f"issues/{number}")
+                  if "pull_request" in issue or issue["state"] != "open":
+                      raise SystemExit("Each closing reference must point to an open issue.")
