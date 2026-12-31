@@ -146,3 +146,17 @@ impl Delivery {
             }
     }
 }
+
+#[cfg(test)]
+impl Delivery {
+    // Compare fixed, validated GitHub fixtures. The source and its owner
+    // cannot change where a write would land. Treat an overlapping repository
+    // ID or path conservatively. There is no live identity resolution here.
+    pub(crate) fn overlaps_location(&self, other: &Self) -> bool {
+        let (a, b) = (&self.target, &other.target);
+        (a.repository_id == b.repository_id || a.repository == b.repository)
+            && a.scope == b.scope
+            && a.environment == b.environment
+            && a.name == b.name
+    }
+}

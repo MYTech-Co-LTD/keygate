@@ -14,7 +14,7 @@ cargo test --locked --test preview
 | JSON input or limits | `cargo test --locked --lib` | Exact boundaries, object shapes, unknown fields and duplicate keys |
 | Authorization simulation | `cargo test --locked --lib` | Single-field changes, principal isolation, no inherited scopes, order independence |
 | One-time approval | `cargo test --locked --lib approval::tests::` | Independent review, expiry, revocation, races, uncertain outcomes and reconciliation |
-| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations and rollback |
+| Simulated recovery | `cargo test --locked --lib approval::recovery::` | Consumption, revocation, restart, interrupted confirmations, rollback and independent review |
 | Arguments, pipes or output | `cargo test --locked --test preview` | Real child process, fixed output, silent broken pipes, rejected policy symlinks and documented exits |
 | Examples | Both test layers | The same JSON fixtures are compiled into the tests and available to the CLI |
 
@@ -91,7 +91,7 @@ The driver, fixture code and compiler are trusted in this experiment. The macOS 
 
 ## First seven M4 scenarios
 
-The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations) and two [rollback cases](#missing-and-rolled-back-records) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all eleven cases on Ubuntu and macOS. The regular library test jobs include them.
+The [test driver](../src/approval/recovery/tests.rs) runs the seven cases below, two [interrupted confirmation cases](#interrupted-confirmations), two [rollback cases](#missing-and-rolled-back-records) and two [reconciliation cases](#independent-reconciliation) from the [personal Mac executor specification](superpowers/specs/2026-12-30-personal-mac-executor.zh-CN.md). Both commands run all thirteen cases on Ubuntu and macOS. The regular library test jobs include them.
 
 ```sh
 cargo test --locked --lib approval::recovery::
@@ -141,7 +141,7 @@ cargo test --locked --lib approval::recovery::tests::t29
 cargo test --locked --lib approval::recovery::tests::t30
 ```
 
-The driver starts with a verified installation and records an independent observation when it witnesses a live confirmation. Recovery can use that observation only if the driver supplies it separately. The writer compares immutable snapshots by value. Installation identity, commit number, policy bytes, policy generation, attempt and outcome must agree.
+The driver starts with a verified installation and records an independent observation when it witnesses a live confirmation. Recovery can use that observation only if the driver supplies it separately. The writer compares immutable snapshots by value. Installation identity, commit number, policy bytes, policy generation, attempts and outcomes must agree.
 
 | Case | Event sequence | Required observation |
 | --- | --- | --- |
@@ -150,7 +150,22 @@ The driver starts with a verified installation and records an independent observ
 
 T30 also checks a current positive observation, evidence of a newer commit and conflicting evidence with the same commit number. The model cannot determine from the two copies alone which history occurred. It tests the decision to stop when evidence is absent or inconsistent. A source of independent evidence for real installations remains an open design question.
 
-All eleven cases assume one writer. They do not run an OS service, persist data, test a power loss or contact a provider. The other 27 criteria remain open.
+## Independent reconciliation
+
+```sh
+cargo test --locked --lib approval::recovery::tests::reconciliation::
+```
+
+The [test driver](../src/approval/recovery/tests/reconciliation.rs) keeps the receiver's observation separate from its live reply. It also tracks outstanding handoffs by destination. The writer receives only the submitted evidence and the current reviewer's simulated authority. A restart clears that authority. The original caller and approver cannot act as the independent reviewer.
+
+| Case | Event sequence | Required observation |
+| --- | --- | --- |
+| T31 | Restart after handoff. Withhold proof that writes have ended, then finish the write and deliver the late reply. Vary authority, metadata and the attempt identified by each piece of evidence. Repeat for both definitive outcomes. | The reservation holds until the exact finding is saved and independently confirmed. The next restart preserves the result. No extra read or handoff occurs. The old approval stays spent. |
+| T32 | Keep the staging outcome unknown and start a repository write. In a second run, resolve staging and start a new staging write. While each write is in flight, deliver the old reply and finding twice. Submit a third eligible proposal in the second run. | The active attempt, both records and their reservations stay unchanged. The third proposal is refused without queuing. Only the current reply completes the active attempt. Both runs have two reads, two handoffs and one receiver write. |
+
+In T32, the first handoff produces a confirmed non-write at the receiver, but its reply never reaches the original session. The next handoff uses sequence 1 at the other scope or sequence 2 at the same scope. After a repository write completes, the driver can still resolve the earlier staging reservation without changing the repository result.
+
+All thirteen cases assume one writer. The driver supplies synthetic authority and evidence. No OS service, persistent storage, real reviewer or provider participates. The other 25 criteria remain open.
 
 ## GitHub Actions
 

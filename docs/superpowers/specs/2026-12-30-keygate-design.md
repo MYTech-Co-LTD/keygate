@@ -1,6 +1,6 @@
 # KeyGate design
 
-**Status** — This tree includes the offline preview, test-only approval model, synthetic macOS isolation experiment and eleven [M4](#m4--personal-mac-executor-model) scenarios. No live credential handling, installation or provider integration is approved.
+**Status** — This tree includes the offline preview, test-only approval model, synthetic macOS isolation experiment and thirteen [M4](#m4--personal-mac-executor-model) scenarios. No live credential handling, installation or provider integration is approved.
 
 ## What the operator wants
 
@@ -94,7 +94,7 @@ The macOS manual marks `sandbox-exec` deprecated. Use it only for this experimen
 
 ## M4 · Personal Mac executor model
 
-What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. The [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) exercise normal delivery, revocation and five interruption points. Two [confirmation scenarios](../../testing-handbook.md#interrupted-confirmations) test whether the writer stops across destinations. Two [rollback scenarios](../../testing-handbook.md#missing-and-rolled-back-records) cover missing, damaged or stale records. The Rust test harness models one active destination, a local record and an independent register in memory. The other 27 criteria remain open.
+What can the executor safely do after a restart if it cannot tell whether the recipient acted? The [M4 specification in Chinese](2026-12-30-personal-mac-executor.zh-CN.md) defines 38 acceptance criteria. The [first seven scenarios](../../testing-handbook.md#first-seven-m4-scenarios) exercise normal delivery, revocation and five interruption points. Two [confirmation scenarios](../../testing-handbook.md#interrupted-confirmations) test whether the writer stops across destinations. Two [rollback scenarios](../../testing-handbook.md#missing-and-rolled-back-records) cover missing, damaged or stale records. Two [reconciliation scenarios](../../testing-handbook.md#independent-reconciliation) cover independent findings and late events. The Rust test harness models one active operation, a local record and an independent register in memory. The other 25 criteria remain open.
 
 ### Who can decide
 
@@ -115,9 +115,13 @@ The model keeps the receiver's observations outside the service. The test driver
 
 T27 and T28 distinguish the destination sequence from the commit number in the independent register. Consumption advances both. Saving a result advances only the commit number. Mark a change in progress before replacing the local record. The register must match the confirmation to the pending commit and the exact local contents. An unfinished change blocks new proposals, reads, handoffs and result publication. Across an interrupted atomic replacement the driver checks both the old and the new local image. Neither image can resolve an incomplete registration on its own.
 
-T29 and T30 distinguish a verified installation with no attempts from a missing or unreadable store. Recovery preserves the supplied image. It must never initialize a store. Compare the installation, commit number, policy contents and generation, and the attempt including its result. A policy replacement advances the commit and generation even without another attempt.
+T29 and T30 distinguish a verified installation with no attempts from a missing or unreadable store. Recovery preserves the supplied image. It must never initialize a store. Compare the installation, commit number, policy contents and generation, and every attempt including its result. A policy replacement advances the commit and generation even without another attempt.
 
 The trusted test driver can provide or withhold evidence of the latest confirmed state from outside the restored pair. It captures that evidence at installation and confirmation, never by copying either input during recovery. The writer sees no history of the receiver or the rollback. Without that independent evidence even two equal records require a stop. This tests a decision under an explicit assumption. How to obtain such evidence on a real Mac remains open.
+
+T31 and T32 keep one active operation and retain earlier attempts in the confirmed snapshot. After a verified restart has discarded the previous sender, an unknown attempt still reserves its destination. A different eligible destination can proceed. In these fixed fixtures, the same secret name at repository scope and at environment scope refers to two different locations. Each location has its own sequence.
+
+Independent review requires current authority for the original tenant and project, an exact finding for the selected attempt, and separate evidence that its writes have ended. Check the installation, operation, attempt, destination sequence, full delivery and unresolved reservation together. Save the outcome through the usual commit and confirmation steps. Review never sends anything. Reject old events while another operation is active, including a later attempt for the same location. A busy writer rejects proposals without queuing them.
 
 The operator application, dedicated OS account, durable store and independent recovery evidence remain proposals. This stage leaves the preview contract and M2 and M3 experiments unchanged. It grants no permission to install software, access a keychain, call a provider or control a browser.
 
@@ -142,7 +146,7 @@ Use a reviewed, site-specific adapter in an isolated browser before opening any 
 | Offline preview | Deterministic CLI results, rejection tests for tenant and target changes, bounded input, clean diagnostics and isolated CI |
 | Offline approval model | Independent review of synthetic approval, exact binding, expiry, revocation, concurrent consumption and reconciliation tests. The CLI remains unchanged. |
 | macOS isolation experiment | Controlled access and denial checks in both processes, exact responses, private result verification, separate user on a hosted Mac and independent review |
-| Personal Mac executor model | [T08, T14 and T22–T26](../../testing-handbook.md#first-seven-m4-scenarios) with separate observations of reads, handoffs and receiver writes. [T27 and T28](../../testing-handbook.md#interrupted-confirmations) with incomplete confirmations. [T29 and T30](../../testing-handbook.md#missing-and-rolled-back-records) with missing or stale records. Passing these cases cannot establish OS isolation, crash durability or readiness for live use. |
+| Personal Mac executor model | [T08, T14 and T22–T26](../../testing-handbook.md#first-seven-m4-scenarios) with separate observations of reads, handoffs and receiver writes. [T27 and T28](../../testing-handbook.md#interrupted-confirmations) with incomplete confirmations. [T29 and T30](../../testing-handbook.md#missing-and-rolled-back-records) with missing or stale records. [T31 and T32](../../testing-handbook.md#independent-reconciliation) with independent review and delayed events. Passing these cases cannot establish OS isolation, crash durability or readiness for live use. |
 | Local executor and vault | Independent review of isolation, enrollment, recovery, grants, revocation, replay handling and crash behavior with test material |
 | GitHub delivery | A disposable test destination, scoped provider identity, proof of correct destination binding and separate verification of downstream workflow isolation |
 | Agent and browser adapters | An authenticated narrow tool surface, no generic shell or secret export, separate browser session and manual fallback tests |

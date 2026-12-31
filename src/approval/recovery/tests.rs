@@ -1,5 +1,4 @@
 use super::*;
-use crate::approval::Phase;
 use serde_json::Value;
 
 const POLICY: &[u8] = include_bytes!("../../../examples/policy.json");
@@ -7,6 +6,7 @@ const ENVIRONMENT: &[u8] = include_bytes!("../../../examples/environment.json");
 const REPOSITORY: &[u8] = include_bytes!("../../../examples/repository.json");
 const REVIEWER: &str = "operator";
 const CALLER: &str = "build-helper";
+const INSTALLATION: u64 = 1;
 
 // Derive the grant from the trusted policy fixture, never from a proposal.
 fn review_policy(scopes: &[&str]) -> Vec<u8> {
@@ -60,6 +60,8 @@ struct Driver<'a> {
     evidence: Option<Evidence>,
     events: Vec<Event>,
     stored: Option<Packet>,
+    in_flight: Vec<AttemptKey>,
+    findings: Vec<Finding>,
     displayed: Option<Object<Delivery>>,
 }
 
@@ -67,11 +69,11 @@ impl<'a> Driver<'a> {
     fn new(policy: &'a [u8], request: &'a [u8], scope: &'static str) -> Self {
         // This is the only installation step. Restart must never call it.
         let initial = Snapshot {
-            installation: 1,
+            installation: INSTALLATION,
             commit_id: 0,
             policy_generation: 1,
             policy: Arc::from(policy),
-            attempt: None,
+            attempts: Vec::new(),
         };
         let register = Register::Confirmed(initial.clone());
         let evidence = Some(Evidence(initial.clone()));
@@ -90,6 +92,8 @@ impl<'a> Driver<'a> {
             evidence,
             events: Vec::new(),
             stored: None,
+            in_flight: Vec::new(),
+            findings: Vec::new(),
             displayed: None,
         }
     }
@@ -172,9 +176,9 @@ impl<'a> Driver<'a> {
         let Register::Confirmed(snapshot) = &self.register else {
             panic!("missing independent confirmation")
         };
-        let record = snapshot.attempt.as_ref().unwrap();
-        assert!(self.displayed.as_ref() == Some(record.delivery.as_ref()));
-        assert_eq!(record.sequence, 1);
+        let record = snapshot.attempts.last().unwrap();
+        assert!(self.displayed.as_ref() == Some(record.key.delivery.as_ref()));
+        assert_eq!(record.key.sequence, 1);
         assert_eq!(snapshot.commit_id, if result.is_some() { 2 } else { 1 });
         assert_eq!(record.result, result);
         assert!(self.writer.store.snapshot() == Some(snapshot));
@@ -192,26 +196,36 @@ impl<'a> Driver<'a> {
 
     fn handoff(&mut self) -> Option<Packet> {
         let packet = self.writer.handoff(&self.register)?;
+        self.in_flight.push(packet.key.clone());
         self.events.push(Handoff);
         Some(packet)
     }
 
     fn check_packet(&self, packet: &Packet) {
         let displayed = self.displayed.as_ref().unwrap();
-        assert!(packet.record.delivery.as_ref() == displayed);
+        assert!(packet.key.delivery.as_ref() == displayed);
         assert!(packet.sample.source == displayed.source);
         assert_eq!(packet.sample.marker, 17);
     }
 
-    // The receiver keeps the packet even when its reply is lost.
+    // The receiver's observation survives loss of the separate live reply.
     fn receive(&mut self, packet: Packet, outcome: Outcome) -> Reply {
         self.check_packet(&packet);
-        let record = packet.record.clone();
+        let key = packet.key.clone();
+        let index = self.in_flight.iter().position(|k| k == &key).unwrap();
+        self.in_flight.remove(index);
         if outcome == Outcome::Applied {
             assert!(self.stored.replace(packet).is_none());
             self.events.push(Write);
         }
-        Reply { record, outcome }
+        self.findings.push(Finding {
+            target: ReviewTarget {
+                installation: INSTALLATION,
+                key: key.clone(),
+            },
+            outcome,
+        });
+        Reply { key, outcome }
     }
 
     fn check_observations(&self, expected: &[Event]) {
@@ -275,8 +289,9 @@ impl<'a> Driver<'a> {
                 crate::Decision::Review
             );
         }
-        let displayed = serde_json::from_value(review_delivery(self.policy, "repository")).unwrap();
-        assert!(!self.writer.available(&self.register));
+        let displayed: Object<Delivery> =
+            serde_json::from_value(review_delivery(self.policy, "repository")).unwrap();
+        assert!(!self.writer.available(&self.register, &displayed));
         assert!(
             self.writer
                 .approve(&self.register, REVIEWER, REPOSITORY, &displayed)
@@ -487,7 +502,7 @@ fn t26_only_confirmed_results_survive_and_neither_rearms_the_grant() {
         let fresh = run.review().unwrap();
         assert!(!run.consume(&old));
         assert!(run.consume(&fresh));
-        assert_eq!(run.writer.store.attempt().unwrap().sequence, 2);
+        assert_eq!(run.writer.store.attempt().unwrap().key.sequence, 2);
     }
 }
 
@@ -526,10 +541,10 @@ fn t27_interruption_during_consumption_stops_all_writes() {
         assert!(run.register.mark());
         assert!(!run.register.mark());
         let pending = run.pending();
-        let attempt = pending.attempt.as_ref().unwrap();
-        assert!(run.displayed.as_ref() == Some(attempt.delivery.as_ref()));
+        let attempt = pending.attempts.last().unwrap();
+        assert!(run.displayed.as_ref() == Some(attempt.key.delivery.as_ref()));
         assert_eq!(attempt.result, None);
-        assert_eq!((pending.commit_id, attempt.sequence), (1, 1));
+        assert_eq!((pending.commit_id, attempt.key.sequence), (1, 1));
         assert!(!run.acknowledge(&pending));
         let expected: &[Event] = if landed {
             assert!(run.commit_consumption());
@@ -567,12 +582,12 @@ fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
         assert!(run.writer.accept(reply));
         assert!(run.writer.save(&mut run.register));
         let result = run.pending();
-        let attempt = result.attempt.as_ref().unwrap();
-        let consumed = consumption.attempt.as_ref().unwrap();
+        let attempt = result.attempts.last().unwrap();
+        let consumed = consumption.attempts.last().unwrap();
         assert_eq!(attempt.result, Some(outcome));
-        assert_eq!(attempt.sequence, consumed.sequence);
+        assert_eq!(attempt.key.sequence, consumed.key.sequence);
         assert_eq!(result.commit_id, consumption.commit_id + 1);
-        assert!(attempt.delivery == consumed.delivery);
+        assert!(attempt.key.delivery == consumed.key.delivery);
         assert!(run.writer.store.snapshot() == Some(&result));
 
         let mut expected = vec![Consumed, Confirmed, Read, Handoff];
@@ -588,7 +603,7 @@ fn t28_an_old_confirmation_cannot_publish_or_release_a_pending_result() {
         let mut no_result = consumption.clone();
         no_result.commit_id = result.commit_id;
         let mut opposite = result.clone();
-        opposite.attempt.as_mut().unwrap().result = Some(match outcome {
+        opposite.attempts.last_mut().unwrap().result = Some(match outcome {
             Outcome::Applied => Outcome::NotApplied,
             Outcome::NotApplied => Outcome::Applied,
         });
@@ -629,14 +644,17 @@ fn t29_missing_damaged_or_older_storage_stays_stopped() {
     let events = [Consumed, Confirmed, Read, Handoff, Write, Confirmed];
     run.check_observations(&events);
     let current = run.writer.store.snapshot().unwrap().clone();
-    let attempt = current.attempt.as_ref().unwrap();
-    assert_eq!(attempt.sequence, unresolved.attempt().unwrap().sequence);
+    let attempt = current.attempts.last().unwrap();
+    assert_eq!(
+        attempt.key.sequence,
+        unresolved.attempt().unwrap().key.sequence
+    );
     assert_eq!(unresolved.attempt().unwrap().result, None);
     assert_eq!(attempt.result, Some(Outcome::Applied));
 
     // Also keep the current commit number while damaging just the result.
     let mut changed = current.clone();
-    changed.attempt.as_mut().unwrap().result = Some(Outcome::NotApplied);
+    changed.attempts.last_mut().unwrap().result = Some(Outcome::NotApplied);
     let mut foreign = current.clone();
     foreign.installation += 1;
     for image in [
@@ -660,7 +678,7 @@ fn t29_missing_damaged_or_older_storage_stays_stopped() {
         Status::Known(Outcome::Applied)
     );
     let later = run.start();
-    assert_eq!(run.writer.store.attempt().unwrap().sequence, 2);
+    assert_eq!(run.writer.store.attempt().unwrap().key.sequence, 2);
     run.writer.store = Store::Present(current);
     let mut reserved = events.to_vec();
     reserved.extend([Consumed, Confirmed]);
@@ -697,7 +715,7 @@ fn check_policy_rollback_without_an_attempt(policy: &[u8]) {
     assert_eq!(run.writer.status(&run.register), Status::Available);
     assert!(!run.consume(&old));
     let current = run.writer.store.snapshot().unwrap().clone();
-    assert!(previous.attempt.is_none() && current.attempt.is_none());
+    assert!(previous.attempts.is_empty() && current.attempts.is_empty());
     assert_eq!(current.commit_id, previous.commit_id + 1);
     assert_eq!(current.policy_generation, previous.policy_generation + 1);
     assert!(current.policy.as_ref() == replacement);
@@ -760,7 +778,7 @@ fn t30_matching_copies_without_independent_evidence_stop_both_histories() {
     let mut other_installation = normal.writer.store.snapshot().unwrap().clone();
     other_installation.installation += 1;
     let mut other_result = normal.writer.store.snapshot().unwrap().clone();
-    other_result.attempt.as_mut().unwrap().result = Some(Outcome::Applied);
+    other_result.attempts.last_mut().unwrap().result = Some(Outcome::Applied);
     for mismatch in [other_installation, other_result] {
         normal.evidence = Some(Evidence(mismatch));
         normal.expect_recovery_stop(&original, &first);
@@ -773,3 +791,5 @@ fn t30_matching_copies_without_independent_evidence_stop_both_histories() {
     normal.expect_recovery_stop(&original, &first);
     rolled.expect_recovery_stop(&extra, &both);
 }
+
+mod reconciliation;

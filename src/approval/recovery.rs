@@ -1,16 +1,25 @@
-//! M4 models one managed destination per run. Everything here, including
-//! committed state and its independent confirmation, is a test fixture.
+//! M4 models one active operation. Unknown reservations at other destinations
+//! survive in the same synthetic, independently confirmed snapshot.
 
-use super::{Approval, Attempt, Outcome, Session};
-use crate::model::{Delivery, Object, Source};
+use super::{Approval, Attempt, Outcome, Phase, Session};
+use crate::model::{Delivery, Object, Source, identifier};
 use std::sync::Arc;
 
 // Only the attempt travels to the simulated receiver. The policy and
 // installation metadata stay in the recovery fixtures.
 #[derive(Clone, Eq, PartialEq)]
-struct AttemptRecord {
+struct AttemptKey {
+    operation_id: u64,
+    attempt_id: u64,
     sequence: u64,
     delivery: Arc<Object<Delivery>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct AttemptRecord {
+    key: AttemptKey,
+    caller: Arc<str>,
+    approver: Arc<str>,
     result: Option<Outcome>,
 }
 
@@ -22,7 +31,26 @@ struct Snapshot {
     commit_id: u64,
     policy_generation: u64,
     policy: Arc<[u8]>,
-    attempt: Option<AttemptRecord>,
+    attempts: Vec<AttemptRecord>,
+}
+
+impl Snapshot {
+    fn at(&self, delivery: &Delivery) -> Option<&AttemptRecord> {
+        // A known result for an overlapping path must never hide an
+        // unresolved reservation for the same repository number.
+        let mut matching = self
+            .attempts
+            .iter()
+            .rev()
+            .filter(|record| record.key.delivery.overlaps_location(delivery));
+        let latest = matching.next()?;
+        if latest.result.is_none() {
+            return Some(latest);
+        }
+        matching
+            .find(|record| record.result.is_none())
+            .or(Some(latest))
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -41,7 +69,7 @@ impl Store {
     }
 
     fn attempt(&self) -> Option<&AttemptRecord> {
-        self.snapshot()?.attempt.as_ref()
+        self.snapshot()?.attempts.last()
     }
 
     fn next(&self) -> Option<Snapshot> {
@@ -117,14 +145,47 @@ struct Sample {
 }
 
 struct Packet {
-    record: AttemptRecord,
+    key: AttemptKey,
     sample: Sample,
 }
 
+#[derive(Clone)]
 struct Reply {
-    record: AttemptRecord,
+    key: AttemptKey,
     outcome: Outcome,
 }
+
+// Current authority comes from the trusted fixture, separately from the
+// proposal, original approval and receiver reply. A restart clears it.
+#[derive(Clone, Copy)]
+struct ReviewAuthority<'a> {
+    reviewer: &'a str,
+    tenant: &'a str,
+    project: &'a str,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct ReviewTarget {
+    installation: u64,
+    key: AttemptKey,
+}
+
+#[derive(Clone)]
+struct Finding {
+    target: ReviewTarget,
+    outcome: Outcome,
+}
+
+// Only the independent finding can carry a definitive outcome. Weak
+// evidence is represented by its kind, without retaining any input text.
+enum ReviewMaterial<'a> {
+    Name,
+    Timestamp,
+    NewApproval,
+    Independent(&'a Finding),
+}
+
+struct WritesEnded(ReviewTarget);
 
 #[derive(Debug, Eq, PartialEq)]
 enum Status {
@@ -155,6 +216,7 @@ struct Writer<'a> {
     session: Session<'a>,
     store: Store,
     live: Option<Live>,
+    authority: Option<ReviewAuthority<'a>>,
     stopped: bool,
 }
 
@@ -175,25 +237,44 @@ impl<'a> Writer<'a> {
             store,
             session: Session::new(policy, reviewer),
             live: None,
+            authority: None,
         }
     }
 
     fn status(&self, register: &Register) -> Status {
+        self.status_of(register, self.store.attempt())
+    }
+
+    fn status_at(&self, register: &Register, delivery: &Delivery) -> Status {
+        let record = self
+            .store
+            .snapshot()
+            .and_then(|snapshot| snapshot.at(delivery));
+        self.status_of(register, record)
+    }
+
+    fn status_of(&self, register: &Register, record: Option<&AttemptRecord>) -> Status {
         if self.stopped || !register.current(&self.store) {
             return Status::Stopped;
         }
-        match self.store.attempt() {
+        match record {
             None => Status::Available,
             Some(record) => match record.result {
                 Some(result) => Status::Known(result),
-                None if self.live.is_some() => Status::Active,
+                None if self.live.is_some() && self.store.attempt() == Some(record) => {
+                    Status::Active
+                }
                 None => Status::Unknown,
             },
         }
     }
 
-    fn available(&self, register: &Register) -> bool {
-        matches!(self.status(register), Status::Available | Status::Known(_))
+    fn available(&self, register: &Register, delivery: &Delivery) -> bool {
+        self.live.is_none()
+            && matches!(
+                self.status_at(register, delivery),
+                Status::Available | Status::Known(_)
+            )
     }
 
     fn approve(
@@ -203,7 +284,7 @@ impl<'a> Writer<'a> {
         request: &[u8],
         displayed: &Object<Delivery>,
     ) -> Option<Arc<Approval>> {
-        if !self.available(register) || request.len() > crate::MAX_REQUEST_BYTES {
+        if !self.available(register, displayed) || request.len() > crate::MAX_REQUEST_BYTES {
             return None;
         }
         // Bind the proposal to the independent reviewer's exact display.
@@ -222,26 +303,45 @@ impl<'a> Writer<'a> {
         caller: &str,
         request: &[u8],
     ) -> bool {
-        if !self.available(register) {
+        if request.len() > crate::MAX_REQUEST_BYTES {
+            return false;
+        }
+        let Ok(delivery) = serde_json::from_slice::<Object<Delivery>>(request) else {
+            return false;
+        };
+        if !self.available(register, &delivery) {
             return false;
         }
         let Some(mut next) = self.store.next() else {
             return false;
         };
-        let previous = next.attempt.as_ref().map_or(0, |r| r.sequence);
+        let previous = next.at(&delivery).map_or(0, |record| record.key.sequence);
         let Some(sequence) = previous.checked_add(1) else {
+            return false;
+        };
+        let Some(attempt_id) = next
+            .attempts
+            .last()
+            .map_or(0, |r| r.key.attempt_id)
+            .checked_add(1)
+        else {
             return false;
         };
         // Reuse M2's check of the exact approved caller and bounded input.
         let Some(attempt) = self.session.begin(grant, caller, request) else {
             return false;
         };
-        let Ok(delivery) = serde_json::from_slice(request) else {
-            return false;
-        };
-        next.attempt = Some(AttemptRecord {
-            sequence,
-            delivery: Arc::new(delivery),
+        // The consumption commit identifies the operation in this fixture.
+        // The attempt counter advances once per consumption across locations.
+        next.attempts.push(AttemptRecord {
+            key: AttemptKey {
+                operation_id: next.commit_id,
+                attempt_id,
+                sequence,
+                delivery: Arc::new(delivery),
+            },
+            caller: Arc::from(caller),
+            approver: Arc::from(self.session.reviewer),
             result: None,
         });
         register.begin(&self.store, &next);
@@ -299,8 +399,8 @@ impl<'a> Writer<'a> {
         if !matches!(live.step, Step::Consumed) {
             return false;
         }
-        let sample = source(&record.delivery.source);
-        if sample.source != record.delivery.source {
+        let sample = source(&record.key.delivery.source);
+        if sample.source != record.key.delivery.source {
             self.live = None;
             return false;
         }
@@ -321,7 +421,7 @@ impl<'a> Writer<'a> {
             }
         };
         Some(Packet {
-            record: self.store.attempt()?.clone(),
+            key: self.store.attempt()?.key.clone(),
             sample,
         })
     }
@@ -330,7 +430,9 @@ impl<'a> Writer<'a> {
         let Some(live) = &mut self.live else {
             return false;
         };
-        if !matches!(live.step, Step::Sent) || self.store.attempt() != Some(&reply.record) {
+        if !matches!(live.step, Step::Sent)
+            || self.store.attempt().map(|r| &r.key) != Some(&reply.key)
+        {
             return false;
         }
         live.step = Step::Replied(reply.outcome);
@@ -352,7 +454,7 @@ impl<'a> Writer<'a> {
         let Some(mut resolved) = self.store.next() else {
             return false;
         };
-        let Some(record) = &mut resolved.attempt else {
+        let Some(record) = resolved.attempts.last_mut() else {
             return false;
         };
         if !self.session.report(attempt, Some(*result)) {
@@ -366,13 +468,70 @@ impl<'a> Writer<'a> {
         true
     }
 
-    fn replace_policy(&mut self, register: &mut Register, policy: &'a [u8]) -> bool {
-        if !self.available(register) {
+    fn reconcile(
+        &mut self,
+        register: &mut Register,
+        reviewer: &str,
+        selected: &ReviewTarget,
+        material: ReviewMaterial<'_>,
+        ended: Option<&WritesEnded>,
+    ) -> bool {
+        let (Some(authority), ReviewMaterial::Independent(finding), Some(ended)) =
+            (self.authority, material, ended)
+        else {
+            return false;
+        };
+        let delivery = &selected.key.delivery;
+        if self.live.is_some()
+            || self.status_at(register, delivery) != Status::Unknown
+            || !self
+                .session
+                .state
+                .lock()
+                .is_ok_and(|state| matches!(state.phase, Phase::Idle | Phase::Resolved(..)))
+            || !identifier(reviewer)
+            || authority.reviewer != reviewer
+            || authority.tenant != delivery.source.tenant
+            || authority.project != delivery.source.project
+            || &finding.target != selected
+            || &ended.0 != selected
+        {
             return false;
         }
         let Some(mut next) = self.store.next() else {
             return false;
         };
+        // Resolve exactly one outstanding reservation. The latest attempt
+        // overall may be a completed write for a different destination.
+        let mut unresolved = next
+            .attempts
+            .iter_mut()
+            .filter(|r| r.result.is_none() && r.key.delivery.overlaps_location(delivery));
+        let Some(record) = unresolved.next() else {
+            return false;
+        };
+        if unresolved.next().is_some()
+            || next.installation != selected.installation
+            || record.key != selected.key
+            || record.caller.as_ref() == reviewer
+            || record.approver.as_ref() == reviewer
+        {
+            return false;
+        }
+        record.result = Some(finding.outcome);
+        self.commit_change(register, &next)
+    }
+
+    fn replace_policy(&mut self, register: &mut Register, policy: &'a [u8]) -> bool {
+        if self.status(register) == Status::Stopped || self.live.is_some() {
+            return false;
+        }
+        let Some(mut next) = self.store.next() else {
+            return false;
+        };
+        if next.attempts.iter().any(|r| r.result.is_none()) {
+            return false;
+        }
         let Some(generation) = next.policy_generation.checked_add(1) else {
             return false;
         };
